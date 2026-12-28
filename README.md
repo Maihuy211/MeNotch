@@ -45,7 +45,7 @@ Khác với các app Notch chạy Electron hay WebView2 tốn hàng trăm MB RAM
 
 > Xem / tải trực tiếp video chi tiết 13 phân cảnh (**`3 phút 07 giây`**, `1920×1080 @ 30fps`, `10.9 MB`): **[`docs/assets/menotch-v1.0.0-showcase.mp4`](docs/assets/menotch-v1.0.0-showcase.mp4)**
 
-![Thanh pill karaoke trực tiếp khi phát nhạc](docs/assets/v1/compact-lyric-pill.png)
+
 
 ---
 

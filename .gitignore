@@ -1,0 +1,15 @@
+# Rust build artifacts
+/target/
+release-artifacts/
+publish/
+
+# Local runtime & secrets (never commit!)
+*.dat
+secrets.json
+.env
+.env.*
+
+# OS
+Thumbs.db
+Desktop.ini
+.DS_Store

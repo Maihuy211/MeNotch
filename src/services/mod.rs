@@ -1,0 +1,15 @@
+pub mod agents;
+pub mod ai_chat;
+pub mod audio;
+pub mod capture;
+pub mod clipboard;
+pub mod lan_share;
+pub mod lyrics;
+pub mod notifications;
+pub mod secrets;
+pub mod smtc;
+pub mod sound;
+pub mod system_stats;
+pub mod tasks;
+pub mod utilities;
+pub mod weather;

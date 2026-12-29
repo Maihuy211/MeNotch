@@ -10,7 +10,9 @@ use crate::services::ai_chat::{try_quick_calc, AI_MODELS};
 use crate::services::clipboard::format_bytes;
 use crate::services::secrets::compute_totp_now;
 use crate::services::sound::AmbientSoundKind;
-use crate::services::tasks::{build_month_grid, parse_hhmmss};
+use crate::services::tasks::{
+    build_month_grid, format_12h_badge, format_12h_hhmmss, parse_hhmmss, to_12h,
+};
 use crate::state::{AppState, InputFieldId};
 use chrono::{Datelike, Local};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -53,6 +55,107 @@ pub fn draw_input_box(
             d2d.draw_line(inner.x + tw + 1.0, rect.y + 7.0, inner.x + tw + 1.0, rect.bottom() - 7.0, accent, 1.4);
         }
     }
+    layout.push(rect, HitAction::FocusInput(field), CursorKind::IBeam, 22);
+}
+
+/// Top-left-aligned multiline notepad editor with subtle ruled notebook lines,
+/// word wrapping, Enter newline support, and exact-height blinking caret.
+fn draw_notes_area(
+    d2d: &mut D2DRenderer,
+    state: &AppState,
+    rect: Rect,
+    field: InputFieldId,
+    placeholder: &str,
+    accent: Rgba,
+    layout: &mut FrameLayout,
+) {
+    let focused = state.focused_input.as_ref() == Some(&field);
+    d2d.fill_round_rect(
+        rect,
+        10.0,
+        if focused {
+            Rgba::new(0.06, 0.08, 0.14, 0.56)
+        } else {
+            Rgba::new(0.04, 0.06, 0.10, 0.42)
+        },
+    );
+    d2d.stroke_round_rect(
+        rect,
+        10.0,
+        if focused { accent.with_alpha(0.75) } else { WHITE.with_alpha(0.11) },
+        if focused { 1.25 } else { 1.0 },
+    );
+
+    let pad_x = 11.0;
+    let pad_y = 8.0;
+    let line_h = 17.0;
+    let font_sz = 11.2;
+    let inner_w = (rect.w - pad_x * 2.0).max(40.0);
+    let inner_h = (rect.h - pad_y * 2.0).max(line_h);
+    let max_vis = ((inner_h / line_h).floor() as usize).max(1);
+
+    // Subtle horizontal ruled notebook lines (sleek texture!)
+    d2d.push_clip(rect.inset(2.0, 2.0));
+    let rule_col = if focused { accent.with_alpha(0.085) } else { WHITE.with_alpha(0.048) };
+    for row in 1..=max_vis {
+        let ry = rect.y + pad_y + (row as f32) * line_h;
+        if ry < rect.bottom() - 4.0 {
+            d2d.draw_line(rect.x + pad_x, ry, rect.right() - pad_x, ry, rule_col, 0.8);
+        }
+    }
+
+    let val = state.input_text(&field);
+    let blink_on = focused && ((state.caret_blink_t * 2.0) as u32 % 2 == 0);
+    if val.is_empty() {
+        let r0 = Rect::new(rect.x + pad_x, rect.y + pad_y, inner_w, line_h);
+        d2d.draw_text(placeholder, r0, font_sz, 400, INK_MUTED, 0, false);
+        if blink_on {
+            d2d.draw_line(r0.x, r0.y + 2.0, r0.x, r0.y + line_h - 2.0, accent, 1.5);
+        }
+    } else {
+        // Word-wrap respecting explicit '\n' newlines
+        let mut lines: Vec<String> = Vec::new();
+        for para in val.split('\n') {
+            if para.is_empty() {
+                lines.push(String::new());
+                continue;
+            }
+            let mut cur = String::new();
+            for ch in para.chars() {
+                cur.push(ch);
+                if d2d.measure_text_width(&cur, font_sz, 400) > inner_w - 4.0 && cur.chars().count() > 1 {
+                    let popped = cur.pop().unwrap();
+                    if let Some(sp) = cur.rfind(' ') {
+                        if sp > 0 {
+                            let remainder = cur[sp + 1..].to_string();
+                            cur.truncate(sp);
+                            lines.push(cur);
+                            cur = remainder;
+                            cur.push(popped);
+                            continue;
+                        }
+                    }
+                    lines.push(cur);
+                    cur = popped.to_string();
+                }
+            }
+            lines.push(cur);
+        }
+        let start = lines.len().saturating_sub(max_vis);
+        let vis = &lines[start..];
+        for (i, ln) in vis.iter().enumerate() {
+            let lr = Rect::new(rect.x + pad_x, rect.y + pad_y + (i as f32) * line_h, inner_w, line_h);
+            if !ln.is_empty() {
+                d2d.draw_text(ln, lr, font_sz, 400, INK_PRIMARY, 0, false);
+            }
+            if blink_on && i + 1 == vis.len() {
+                let tw = d2d.measure_text_width(ln, font_sz, 400).min(inner_w - 2.0);
+                let cx = lr.x + tw + 1.0;
+                d2d.draw_line(cx, lr.y + 2.0, cx, lr.y + line_h - 2.0, accent, 1.5);
+            }
+        }
+    }
+    d2d.pop_clip();
     layout.push(rect, HitAction::FocusInput(field), CursorKind::IBeam, 22);
 }
 
@@ -1099,10 +1202,10 @@ pub fn render_laptop_page(
     d2d.draw_text("Âm nền", Rect::new(r2.x + 26.0, r2.y, snd_lbl_w, r2_h), 11.0, 600, WHITE, 0, false);
     let sounds = [
         (0u8, "Tắt", AmbientSoundKind::Off),
-        (1, "Mưa", AmbientSoundKind::Rain),
-        (2, "Gió", AmbientSoundKind::Wind),
-        (3, if area.w < 410.0 { "Focus" } else { "Tập trung" }, AmbientSoundKind::Focus),
-        (4, "Lửa ấm", AmbientSoundKind::Fireplace),
+        (1, "Lo-fi", AmbientSoundKind::LofiChords),
+        (2, "Mưa", AmbientSoundKind::Rain),
+        (3, "Biển", AmbientSoundKind::Ocean),
+        (6, "Brown", AmbientSoundKind::BrownNoise),
     ];
     let sbw = ((r2.w - snd_lbl_w - 54.0) / 5.0).clamp(38.0, 74.0);
     let mut sx = r2.right() - 8.0 - (sbw * 5.0 + 4.0 * 4.0);
@@ -1250,24 +1353,19 @@ pub fn render_tasks_page(
     let add_w = 28.0;
     let draft_raw = state.input_text(&InputFieldId::TaskTime).trim().to_string();
     let draft_valid = parse_hhmmss(&draft_raw);
-    let has_draft_time = !draft_raw.is_empty();
-    let time_lbl = if has_draft_time {
-        draft_raw.clone()
-    } else {
-        "Giờ".into()
+    let has_draft_time = draft_valid.is_some();
+    let time_lbl = match draft_valid {
+        Some((h, m, s)) => format_12h_hhmmss(h, m, s),
+        None => "--:--:--".into(),
     };
-    let time_w = if has_draft_time { 68.0 } else { 44.0 };
+    let time_w = if has_draft_time { 92.0 } else { 70.0 };
     let in_r = Rect::new(rx, cur_y, (rw - add_w - time_w - 10.0).max(80.0), 28.0);
     draw_input_box(d2d, state, in_r, InputFieldId::TaskNew, "Thêm công việc mới...", false, glow[0], layout);
 
     let time_r = Rect::new(in_r.right() + 5.0, cur_y, time_w, 28.0);
     let time_on = state.task_time_picker_open || has_draft_time;
-    let time_col = if has_draft_time && draft_valid.is_none() {
-        ROSE
-    } else {
-        AMBER
-    };
-    d2d.fill_round_rect(time_r, 9.0, if time_on { time_col.with_alpha(0.20) } else { PILL_BG });
+    let time_col = AMBER;
+    d2d.fill_round_rect(time_r, 9.0, if time_on { time_col.with_alpha(0.18) } else { PILL_BG });
     d2d.stroke_round_rect(
         time_r,
         9.0,
@@ -1279,15 +1377,15 @@ pub fn render_tasks_page(
         "bell",
         time_r.x + 11.0,
         time_r.y + 14.0,
-        10.5,
+        10.0,
         if time_on { time_col } else { WHITE.with_alpha(0.76) },
     );
     d2d.draw_text(
         &time_lbl,
-        Rect::new(time_r.x + 18.0, time_r.y, time_w - 21.0, 28.0),
-        9.5,
-        if has_draft_time { 700 } else { 500 },
-        if time_on { time_col } else { INK_PRIMARY },
+        Rect::new(time_r.x + 17.0, time_r.y, time_w - 20.0, 28.0),
+        9.2,
+        if has_draft_time { 700 } else { 600 },
+        if time_on { time_col } else { INK_MUTED },
         1,
         false,
     );
@@ -1298,38 +1396,160 @@ pub fn render_tasks_page(
     draw_icon(d2d, "plus", add_r.x + 14.0, add_r.y + 14.0, 12.0, DARK_INK);
     layout.push(add_r, HitAction::TaskAdd, CursorKind::Hand, 22);
 
-    // Clean single-row direct HH:MM:SS input (NO preset buttons!)
+    // Tactile international 12h visual spinner: [▲ 06 ▼] : [▲ 14 ▼] : [▲ 19 ▼] [AM|PM] [Bỏ]
     let mut list_top = in_r.bottom() + 8.0;
     if state.task_time_picker_open {
-        let tp_h = 34.0;
+        let tp_h = 46.0;
         let tp = Rect::new(rx, list_top, rw, tp_h);
-        let lbl_w = 54.0;
+        let hovered = state.hovered_action.as_deref();
+        let (h12_opt, m_opt, s_opt, is_pm) = match draft_valid {
+            Some((h24, m, s)) => {
+                let (h12, pm) = to_12h(h24);
+                (Some(h12), Some(m), Some(s), pm)
+            }
+            None => (None, None, None, chrono::Timelike::hour(&chrono::Local::now()) >= 12),
+        };
+
+        let seg_w = if rw >= 300.0 { 42.0 } else { 36.0 };
+        let col_w = 8.0;
+        let ampm_w = 38.0;
         let clr_w = 34.0;
-        d2d.draw_text(
-            "Hẹn giờ",
-            Rect::new(tp.x + 2.0, tp.y, lbl_w, tp_h),
-            10.2,
-            600,
-            if draft_valid.is_some() { AMBER } else { INK_MUTED },
-            0,
-            false,
-        );
-        let t_in_r = Rect::new(tp.x + lbl_w, tp.y + 3.0, (tp.w - lbl_w - clr_w - 8.0).max(90.0), 28.0);
-        draw_input_box(
-            d2d,
-            state,
-            t_in_r,
-            InputFieldId::TaskTime,
-            "HH:MM:SS (vd 14:30:00)",
-            false,
-            if has_draft_time && draft_valid.is_none() { ROSE } else { AMBER },
-            layout,
-        );
-        let clr_r = Rect::new(t_in_r.right() + 6.0, tp.y + 6.0, clr_w, 22.0);
-        d2d.fill_round_rect(clr_r, 11.0, ROSE.with_alpha(0.16));
+        let show_lbl = rw >= 292.0;
+        let lbl_w = if show_lbl { 44.0 } else { 0.0 };
+        if show_lbl {
+            d2d.draw_text(
+                "Hẹn giờ",
+                Rect::new(tp.x + 1.0, tp.y, lbl_w, tp_h),
+                9.8,
+                600,
+                if has_draft_time { AMBER } else { INK_MUTED },
+                0,
+                false,
+            );
+        }
+
+        let mut sx = tp.x + lbl_w;
+        let parts: [(u8, String); 3] = [
+            (0, h12_opt.map(|v| format!("{v:02}")).unwrap_or_else(|| "--".into())),
+            (1, m_opt.map(|v| format!("{v:02}")).unwrap_or_else(|| "--".into())),
+            (2, s_opt.map(|v| format!("{v:02}")).unwrap_or_else(|| "--".into())),
+        ];
+        for (idx, (part, num_str)) in parts.into_iter().enumerate() {
+            let box_r = Rect::new(sx, tp.y + 1.0, seg_w, tp_h - 2.0);
+            let up_r = Rect::new(box_r.x, box_r.y, box_r.w, 12.0);
+            let mid_r = Rect::new(box_r.x, box_r.y + 12.0, box_r.w, box_r.h - 24.0);
+            let dn_r = Rect::new(box_r.x, box_r.bottom() - 12.0, box_r.w, 12.0);
+            let up_key = format!("TaskTimeStep({part}, 1)");
+            let dn_key = format!("TaskTimeStep({part}, -1)");
+            let foc_key = format!("TaskTimeFocusPart({part})");
+            let up_hov = hovered == Some(up_key.as_str());
+            let dn_hov = hovered == Some(dn_key.as_str());
+            let mid_hov = hovered == Some(foc_key.as_str());
+            let is_typing = state.task_time_active_part == Some(part);
+            let any_hov = up_hov || dn_hov || mid_hov || is_typing;
+
+            d2d.fill_round_rect(
+                box_r,
+                9.0,
+                if is_typing {
+                    AMBER.with_alpha(0.18)
+                } else if any_hov {
+                    WHITE.with_alpha(0.095)
+                } else {
+                    WHITE.with_alpha(0.055)
+                },
+            );
+            d2d.stroke_round_rect(
+                box_r,
+                9.0,
+                if is_typing {
+                    AMBER
+                } else if any_hov {
+                    AMBER.with_alpha(0.70)
+                } else {
+                    AMBER.with_alpha(0.28)
+                },
+                if is_typing { 1.5 } else { 1.0 },
+            );
+            d2d.draw_text("▲", up_r, 7.6, 700, if up_hov { AMBER } else { INK_MUTED }, 1, false);
+            let disp_num = if is_typing && !state.task_time_digit_buf.is_empty() {
+                format!("{}_", state.task_time_digit_buf)
+            } else {
+                num_str
+            };
+            d2d.draw_text(
+                &disp_num,
+                Rect::new(box_r.x, box_r.y + 12.0, box_r.w, 20.0),
+                13.0,
+                700,
+                if is_typing { AMBER } else if has_draft_time { WHITE } else { INK_MUTED },
+                1,
+                false,
+            );
+            d2d.draw_text("▼", dn_r, 7.6, 700, if dn_hov { AMBER } else { INK_MUTED }, 1, false);
+
+            // Top strip = +1, Middle number = click & type directly, Bottom strip = -1
+            layout.push(up_r, HitAction::TaskTimeStep(part, 1), CursorKind::Hand, 25);
+            layout.push(mid_r, HitAction::TaskTimeFocusPart(part), CursorKind::IBeam, 26);
+            layout.push(dn_r, HitAction::TaskTimeStep(part, -1), CursorKind::Hand, 25);
+
+            sx += seg_w;
+            if idx < 2 {
+                d2d.draw_text(":", Rect::new(sx, tp.y + 1.0, col_w, tp_h - 2.0), 12.5, 700, AMBER.with_alpha(0.85), 1, false);
+                sx += col_w;
+            }
+        }
+
+        // Stacked AM | PM toggle
+        let ap_r = Rect::new(sx + 6.0, tp.y + 1.0, ampm_w, tp_h - 2.0);
+        d2d.fill_round_rect(ap_r, 9.0, WHITE.with_alpha(0.055));
+        d2d.stroke_round_rect(ap_r, 9.0, WHITE.with_alpha(0.14), 1.0);
+        let am_r = Rect::new(ap_r.x + 2.0, ap_r.y + 2.0, ap_r.w - 4.0, (ap_r.h - 4.0) * 0.5);
+        let pm_r = Rect::new(ap_r.x + 2.0, am_r.bottom(), ap_r.w - 4.0, (ap_r.h - 4.0) * 0.5);
+        if !is_pm {
+            d2d.fill_round_rect(am_r, 7.0, AMBER);
+        } else {
+            d2d.fill_round_rect(pm_r, 7.0, AMBER);
+        }
+        d2d.draw_text("AM", am_r, 9.0, 700, if !is_pm { DARK_INK } else { INK_MUTED }, 1, false);
+        d2d.draw_text("PM", pm_r, 9.0, 700, if is_pm { DARK_INK } else { INK_MUTED }, 1, false);
+        layout.push(am_r, HitAction::TaskTimeSetAmPm(false), CursorKind::Hand, 25);
+        layout.push(pm_r, HitAction::TaskTimeSetAmPm(true), CursorKind::Hand, 25);
+
+        // Clear ("Bỏ") pill
+        let clr_r = Rect::new((ap_r.right() + 6.0).min(tp.right() - clr_w), tp.y + (tp_h - 24.0) * 0.5, clr_w, 24.0);
+        d2d.fill_round_rect(clr_r, 12.0, ROSE.with_alpha(0.16));
+        d2d.stroke_round_rect(clr_r, 12.0, ROSE.with_alpha(0.32), 0.9);
         d2d.draw_text("Bỏ", clr_r, 9.8, 600, ROSE, 1, false);
         layout.push(clr_r, HitAction::TaskTimeClear, CursorKind::Hand, 24);
-        list_top = tp.bottom() + 7.0;
+
+        // Alarm Ringtone Selector row right underneath: [♪ Chuông: Dịu nhẹ] [+ Chọn file]
+        let ring_y = tp.bottom() + 5.0;
+        let ring_lbl = crate::services::sound::alarm_kind_label(state.config.alarm_sound_kind);
+        let ring_txt = if state.config.alarm_sound_kind == 4 && !state.config.custom_alarm_path.is_empty() {
+            let fn_s = std::path::Path::new(&state.config.custom_alarm_path)
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or("Tùy chọn");
+            let short: String = fn_s.chars().take(12).collect();
+            format!("♪ {short}")
+        } else {
+            format!("♪ {ring_lbl}")
+        };
+        let cyc_w = (rw - 84.0).clamp(112.0, 178.0);
+        let cyc_r = Rect::new(rx, ring_y, cyc_w, 22.0);
+        d2d.fill_round_rect(cyc_r, 11.0, AMBER.with_alpha(0.14));
+        d2d.stroke_round_rect(cyc_r, 11.0, AMBER.with_alpha(0.38), 1.0);
+        d2d.draw_text(&ring_txt, cyc_r, 9.5, 600, AMBER, 1, false);
+        layout.push(cyc_r, HitAction::TaskAlarmCycleSound, CursorKind::Hand, 24);
+
+        let pick_r = Rect::new(cyc_r.right() + 6.0, ring_y, 78.0, 22.0);
+        d2d.fill_round_rect(pick_r, 11.0, PILL_BG);
+        d2d.stroke_round_rect(pick_r, 11.0, PILL_BORDER, 1.0);
+        d2d.draw_text("+ Chuông...", pick_r, 9.5, 600, INK_PRIMARY, 1, false);
+        layout.push(pick_r, HitAction::TaskAlarmPickCustomSound, CursorKind::Hand, 24);
+
+        list_top = ring_y + 28.0;
     }
 
     let list_r = Rect::new(rx, list_top, rw, (area.bottom() - list_top).max(40.0));
@@ -1358,7 +1578,11 @@ pub fn render_tasks_page(
 
             let mut text_right = del.x - 4.0;
             if let Some(ref due) = t.due_time {
-                let bw = if due.len() > 5 { 60.0 } else { 48.0 };
+                let disp = match parse_hhmmss(due) {
+                    Some((h, m, s)) => format_12h_badge(h, m, s),
+                    None => due.clone(),
+                };
+                let bw = if disp.len() > 8 { 84.0 } else { 70.0 };
                 let br = Rect::new(del.x - bw - 4.0, tr.y + 6.0, bw, 17.0);
                 let col = if t.done {
                     INK_MUTED
@@ -1369,7 +1593,7 @@ pub fn render_tasks_page(
                 };
                 d2d.fill_round_rect(br, 8.5, if t.done { WHITE.with_alpha(0.05) } else { AMBER.with_alpha(0.14) });
                 draw_icon(d2d, "bell", br.x + 9.0, br.y + 8.5, 8.5, col);
-                d2d.draw_text(due, Rect::new(br.x + 14.0, br.y, br.w - 16.0, 17.0), 9.0, 700, col, 1, false);
+                d2d.draw_text(&disp, Rect::new(br.x + 14.0, br.y, br.w - 16.0, 17.0), 8.8, 700, col, 1, false);
                 text_right = br.x - 6.0;
             }
 
@@ -1550,10 +1774,10 @@ pub fn render_studio_page(
             "Quay MP4".into()
         };
         let cards = [
-            ("camera", "Chụp màn hình", "Lưu PNG", SKY, false, HitAction::CaptureScreenshot),
+            ("scan", "Cắt & Sửa", "Chụp vùng · Vẽ", SKY, state.snip_active, HitAction::StudioSnipEdit),
+            ("camera", "Chụp toàn màn", "Lưu PNG", EMERALD, false, HitAction::CaptureScreenshot),
             ("video", &rec_lbl, "H.264 MP4", ROSE, state.is_recording, HitAction::CaptureToggleRecord),
-            ("folder", "Thư mục Ảnh", "Pictures", EMERALD, false, HitAction::CaptureOpenPicturesDir),
-            ("folder", "Thư mục Video", "Videos", VIOLET, false, HitAction::CaptureOpenVideosDir),
+            ("folder", "Thư mục Ảnh", "Pictures", VIOLET, false, HitAction::CaptureOpenPicturesDir),
         ];
         for (i, (ico, title, sub, col, active, act)) in cards.into_iter().enumerate() {
             let cr = Rect::new(body.x + (i as f32) * (cw + gap), body.y, cw, ch);
@@ -1602,7 +1826,9 @@ pub fn render_studio_page(
         d2d.draw_text(&format!("Tốc độ: {:.0} px/s", state.prompter_speed), Rect::new(body.right() - 120.0, cy, 120.0, 24.0), 10.5, 500, INK_MUTED, 2, false);
     } else if state.studio_sub_tab == 2 {
         if let Some(ref info) = state.lan_share.info {
-            let qr_box = Rect::new(body.x, body.y, 124.0, 124.0);
+            let qr_sz = (body.h - 4.0).clamp(96.0, 148.0);
+            let qr_y = body.y + ((body.h - qr_sz) * 0.5).max(0.0);
+            let qr_box = Rect::new(body.x, qr_y, qr_sz, qr_sz);
             d2d.fill_round_rect(qr_box, 12.0, WHITE);
             let pad = 8.0;
             let cell = (qr_box.w - pad * 2.0) / (info.qr_size as f32);
@@ -1615,16 +1841,32 @@ pub fn render_studio_page(
             }
             let rx = qr_box.right() + 14.0;
             let rw = (body.right() - rx).max(120.0);
-            d2d.fill_circle(rx + 4.0, body.y + 11.0, 3.5, EMERALD);
-            d2d.draw_text("Đang phát cùng Wi-Fi", Rect::new(rx + 14.0, body.y + 2.0, rw - 14.0, 18.0), 11.5, 700, EMERALD, 0, false);
-            d2d.draw_text(&info.file_name, Rect::new(rx, body.y + 24.0, rw, 18.0), 12.0, 700, WHITE, 0, false);
-            d2d.draw_text(&info.url, Rect::new(rx, body.y + 45.0, rw, 18.0), 10.5, 500, SKY, 0, false);
-            d2d.draw_text("Quét mã QR bằng điện thoại cùng Wi-Fi để tải trực tiếp không cần cài app.", Rect::new(rx, body.y + 66.0, rw, 30.0), 10.0, 400, INK_MUTED, 0, true);
-            draw_mono_pill(d2d, Rect::new(rx, body.y + 98.0, 96.0, 24.0), "Dừng phát", false, HitAction::LanStopShare, layout);
+            let ty = qr_y;
+            d2d.fill_circle(rx + 4.0, ty + 10.0, 3.5, EMERALD);
+            d2d.draw_text("Đang phát cùng Wi-Fi", Rect::new(rx + 14.0, ty + 1.0, rw - 14.0, 18.0), 11.5, 700, EMERALD, 0, false);
+            d2d.draw_text(&info.file_name, Rect::new(rx, ty + 22.0, rw, 18.0), 12.0, 700, WHITE, 0, false);
+            let url_r = Rect::new(rx, ty + 42.0, rw, 18.0);
+            d2d.draw_text(&info.url, url_r, 10.5, 500, SKY, 0, false);
+            layout.push(url_r, HitAction::UtilCopyText(info.url.clone()), CursorKind::Hand, 22);
+            let btn_y = (qr_box.bottom() - 25.0).max(ty + 66.0);
+            if btn_y - (ty + 62.0) >= 22.0 {
+                d2d.draw_text("Quét mã QR bằng điện thoại cùng Wi-Fi để tải trực tiếp không cần cài app.", Rect::new(rx, ty + 62.0, rw, (btn_y - (ty + 64.0)).min(30.0)), 10.0, 400, INK_MUTED, 0, true);
+            }
+            let b_gap = 6.0;
+            draw_mono_pill(d2d, Rect::new(rx, btn_y, 82.0, 24.0), "Đổi tệp...", true, HitAction::LanPickAndShareFile, layout);
+            draw_mono_pill(d2d, Rect::new(rx + 82.0 + b_gap, btn_y, 74.0, 24.0), "Chép link", false, HitAction::UtilCopyText(info.url.clone()), layout);
+            if rx + 82.0 + b_gap + 74.0 + b_gap + 78.0 <= body.right() + 2.0 {
+                draw_mono_pill(d2d, Rect::new(rx + 82.0 + b_gap + 74.0 + b_gap, btn_y, 78.0, 24.0), "Dừng phát", false, HitAction::LanStopShare, layout);
+            } else {
+                draw_mono_pill(d2d, Rect::new(body.right() - 78.0, ty, 78.0, 22.0), "Dừng phát", false, HitAction::LanStopShare, layout);
+            }
         } else {
             draw_nusa_card(d2d, body, 12.0);
-            draw_icon(d2d, "qr", body.x + body.w * 0.5, body.y + 34.0, 24.0, INK_MUTED);
-            d2d.draw_text("Kéo tệp vào tab 'Shelf' rồi bấm icon QR để tạo mã tải về điện thoại qua Wi-Fi!", Rect::new(body.x + 24.0, body.y + 56.0, body.w - 48.0, 36.0), 11.0, 500, INK_MUTED, 1, true);
+            let cx = body.x + body.w * 0.5;
+            let sy = body.y + ((body.h - 90.0) * 0.48).max(8.0);
+            draw_icon(d2d, "qr", cx, sy + 14.0, 22.0, SKY);
+            d2d.draw_text("Chọn tệp từ máy hoặc kéo vào Shelf để tạo mã QR tải về điện thoại qua Wi-Fi!", Rect::new(body.x + 22.0, sy + 30.0, body.w - 44.0, 30.0), 10.5, 500, INK_MUTED, 1, true);
+            draw_mono_pill(d2d, Rect::new(cx - 82.0, sy + 64.0, 164.0, 26.0), "+ Chọn tệp từ máy...", true, HitAction::LanPickAndShareFile, layout);
         }
     } else {
         // Sub-tab 3: Tua 60s (Per-App Live Audio Lens)
@@ -1705,71 +1947,199 @@ pub fn render_utilities_page(
     glow: [Rgba; 3],
     layout: &mut FrameLayout,
 ) {
-    let gap = 8.0;
-    let c4w = (area.w - gap * 3.0) / 4.0;
-    let top_h = 58.0;
+    let gap = 7.0;
+    let c5w = (area.w - gap * 4.0) / 5.0;
+    let has_bar = state.picked_color.is_some()
+        || !state.prod.saved_colors.is_empty()
+        || state.ocr_result.is_some();
+    let compact_u = has_bar && area.h < 194.0;
+    let top_h = if compact_u { 52.0 } else { 58.0 };
 
-    let ocr_sub = if state.ocr_busy { "Đang quét..." } else { "Quét chữ ảnh" };
+    let ocr_sub = if state.ocr_busy || state.snip_active { "Đang chọn..." } else { "Cắt · Sửa" };
     let eye_sub = if state.eyedropper_active {
-        state.picked_color.as_ref().map(|c| c.hex.as_str()).unwrap_or("Đang hút...")
+        "Đang chọn..."
     } else {
-        state.picked_color.as_ref().map(|c| c.hex.as_str()).unwrap_or("#HEX · RGB")
+        state.picked_color.as_ref().map(|c| c.hex.as_str()).unwrap_or("Chấm màu")
     };
+    let qr_active = state.lan_share.info.is_some();
+    let qr_sub = if qr_active { "Đang phát ●" } else { "Chia sẻ LAN" };
 
     let triggers = [
-        ("scan", "Smart OCR", ocr_sub, SKY, state.ocr_busy, HitAction::UtilRunOcr),
-        ("camera", "Chụp / Quay", "Mở Studio", EMERALD, false, HitAction::SelectTab("studio".into())),
+        ("scan", "Smart OCR", ocr_sub, SKY, state.ocr_busy || state.snip_active, HitAction::UtilRunOcr),
+        ("camera", "Chụp / Quay", "Ảnh & MP4", EMERALD, state.is_recording, HitAction::OpenStudioSubTab(0)),
+        ("qr", "Gửi ĐT (QR)", qr_sub, AMBER, qr_active, HitAction::OpenStudioSubTab(2)),
         ("pipette", "Hút màu", eye_sub, VIOLET, state.eyedropper_active, HitAction::UtilToggleEyedropper),
         ("lock", "Khóa máy", "Lock PC", ROSE, false, HitAction::LockWorkstation),
     ];
     for (i, (ico, title, sub, col, active, act)) in triggers.into_iter().enumerate() {
-        let cr = Rect::new(area.x + (i as f32) * (c4w + gap), area.y, c4w, top_h);
-        d2d.fill_round_rect(cr, 12.0, if active { col.with_alpha(0.22) } else { CARD_BG });
-        d2d.stroke_round_rect(cr, 12.0, if active { col.with_alpha(0.60) } else { CARD_BORDER }, 1.0);
-        draw_icon(d2d, ico, cr.x + c4w * 0.5, cr.y + 18.0, 16.0, col);
-        d2d.draw_text(title, Rect::new(cr.x + 4.0, cr.y + 30.0, c4w - 8.0, 14.0), 10.5, 700, WHITE, 1, false);
-        d2d.draw_text(sub, Rect::new(cr.x + 4.0, cr.y + 44.0, c4w - 8.0, 12.0), 9.0, 500, if active { col } else { INK_MUTED }, 1, false);
+        let cr = Rect::new(area.x + (i as f32) * (c5w + gap), area.y, c5w, top_h);
+        d2d.fill_round_rect(cr, 11.0, if active { col.with_alpha(0.22) } else { CARD_BG });
+        d2d.stroke_round_rect(cr, 11.0, if active { col.with_alpha(0.60) } else { CARD_BORDER }, 1.0);
+        if compact_u {
+            draw_icon(d2d, ico, cr.x + c5w * 0.5, cr.y + 14.5, 14.0, col);
+            d2d.draw_text(title, Rect::new(cr.x + 3.0, cr.y + 25.0, c5w - 6.0, 13.0), 9.6, 700, WHITE, 1, false);
+            d2d.draw_text(sub, Rect::new(cr.x + 3.0, cr.y + 38.0, c5w - 6.0, 11.0), 8.4, 500, if active { col } else { INK_MUTED }, 1, false);
+        } else {
+            draw_icon(d2d, ico, cr.x + c5w * 0.5, cr.y + 17.5, 15.0, col);
+            d2d.draw_text(title, Rect::new(cr.x + 3.0, cr.y + 29.0, c5w - 6.0, 14.0), 10.0, 700, WHITE, 1, false);
+            d2d.draw_text(sub, Rect::new(cr.x + 3.0, cr.y + 42.5, c5w - 6.0, 12.0), 8.8, 500, if active { col } else { INK_MUTED }, 1, false);
+        }
         layout.push(cr, act, CursorKind::Hand, 22);
     }
 
-    // Optional live OCR / Eyedropper result bar
+    // Optional live OCR / Eyedropper + Saved Color Swatches bar
     let mut split_y = area.y + top_h + gap;
-    if let Some(ref picked) = state.picked_color {
-        let cr = Rect::new(area.x, split_y, area.w, 26.0);
-        draw_nusa_card(d2d, cr, 9.0);
-        let col = Rgba::new(picked.r as f32 / 255.0, picked.g as f32 / 255.0, picked.b as f32 / 255.0, 1.0);
-        d2d.fill_round_rect(Rect::new(cr.x + 8.0, cr.y + 5.0, 16.0, 16.0), 5.0, col);
-        d2d.draw_text(&format!("{}  ·  RGB({}, {}, {})", picked.hex, picked.r, picked.g, picked.b), Rect::new(cr.x + 30.0, cr.y, cr.w - 102.0, cr.h), 10.5, 600, WHITE, 0, false);
-        draw_mono_pill(d2d, Rect::new(cr.right() - 66.0, cr.y + 3.0, 60.0, 20.0), "Chép HEX", true, HitAction::UtilCopyText(picked.hex.clone()), layout);
-        split_y += 32.0;
-    } else if let Some(ref ocr) = state.ocr_result {
-        let cr = Rect::new(area.x, split_y, area.w, 26.0);
-        draw_nusa_card(d2d, cr, 9.0);
-        match ocr {
-            Ok(txt) => {
-                d2d.draw_text(&txt.replace(['\r', '\n'], " "), Rect::new(cr.x + 10.0, cr.y, cr.w - 72.0, cr.h), 10.5, 500, EMERALD, 0, false);
-                draw_mono_pill(d2d, Rect::new(cr.right() - 58.0, cr.y + 3.0, 52.0, 20.0), "Chép", true, HitAction::UtilCopyText(txt.clone()), layout);
+    let active_picked = state.picked_color.as_ref().map(|c| (c.hex.clone(), c.r, c.g, c.b)).or_else(|| {
+        state
+            .prod
+            .saved_colors
+            .first()
+            .map(|c| (c.hex.clone(), c.r, c.g, c.b))
+    });
+    let bar_h = if compact_u { 26.0 } else { 30.0 };
+    let show_ocr_bar = state.ocr_result.is_some() && (state.util_show_ocr_bar || active_picked.is_none());
+
+    if show_ocr_bar {
+        if let Some(ref ocr) = state.ocr_result {
+            let cr = Rect::new(area.x, split_y, area.w, bar_h);
+            draw_nusa_card(d2d, cr, 9.0);
+            draw_icon(d2d, "scan", cr.x + 15.0, cr.y + bar_h * 0.5, 12.0, SKY);
+            let mut right_edge = cr.right() - 6.0;
+            if let Some((_, pr, pg, pb)) = active_picked {
+                let sw_r = Rect::new(right_edge - 46.0, cr.y + (bar_h - 19.0) * 0.5, 46.0, 19.0);
+                let scol = Rgba::new(pr as f32 / 255.0, pg as f32 / 255.0, pb as f32 / 255.0, 1.0);
+                d2d.fill_round_rect(sw_r, 9.5, PILL_BG);
+                d2d.stroke_round_rect(sw_r, 9.5, PILL_BORDER, 1.0);
+                d2d.fill_circle(sw_r.x + 10.0, sw_r.y + 9.5, 4.5, scol);
+                d2d.draw_text("Màu", Rect::new(sw_r.x + 17.0, sw_r.y, 26.0, 19.0), 9.2, 600, INK_PRIMARY, 0, false);
+                layout.push(sw_r, HitAction::UtilShowOcrBar(false), CursorKind::Hand, 24);
+                right_edge = sw_r.x - 5.0;
             }
-            Err(e) => d2d.draw_text(e, cr.inset(10.0, 0.0), 10.0, 500, ROSE, 0, false),
+            match ocr {
+                Ok(txt) => {
+                    let cp_r = Rect::new(right_edge - 50.0, cr.y + (bar_h - 19.0) * 0.5, 50.0, 19.0);
+                    draw_mono_pill(d2d, cp_r, "Chép", true, HitAction::UtilCopyText(txt.clone()), layout);
+                    let one_line = txt.replace(['\r', '\n'], " ");
+                    d2d.draw_text(
+                        &one_line,
+                        Rect::new(cr.x + 26.0, cr.y, (cp_r.x - cr.x - 32.0).max(40.0), cr.h),
+                        10.2,
+                        600,
+                        EMERALD,
+                        0,
+                        false,
+                    );
+                }
+                Err(e) => {
+                    d2d.draw_text(
+                        e,
+                        Rect::new(cr.x + 26.0, cr.y, (right_edge - cr.x - 30.0).max(40.0), cr.h),
+                        10.0,
+                        500,
+                        ROSE,
+                        0,
+                        false,
+                    );
+                }
+            }
+            split_y += bar_h + gap;
         }
-        split_y += 32.0;
+    } else if let Some((hex, pr, pg, pb)) = active_picked {
+        let cr = Rect::new(area.x, split_y, area.w, bar_h);
+        draw_nusa_card(d2d, cr, 9.0);
+        let col = Rgba::new(pr as f32 / 255.0, pg as f32 / 255.0, pb as f32 / 255.0, 1.0);
+        let sw_main = Rect::new(cr.x + 8.0, cr.y + (bar_h - 15.0) * 0.5, 15.0, 15.0);
+        d2d.fill_round_rect(sw_main, 4.5, col);
+        d2d.stroke_round_rect(sw_main, 4.5, WHITE.with_alpha(0.35), 1.0);
+
+        let is_saved = state
+            .prod
+            .saved_colors
+            .iter()
+            .any(|s| s.hex.eq_ignore_ascii_case(&hex));
+        let copy_r = Rect::new(cr.right() - 64.0, cr.y + (bar_h - 19.0) * 0.5, 58.0, 19.0);
+        draw_mono_pill(d2d, copy_r, "Chép HEX", true, HitAction::UtilCopyText(hex.clone()), layout);
+        let mut right_edge = if is_saved {
+            let del_r = Rect::new(copy_r.x - 23.0, cr.y + (bar_h - 19.0) * 0.5, 19.0, 19.0);
+            d2d.fill_round_rect(del_r, 6.0, ROSE.with_alpha(0.14));
+            d2d.stroke_round_rect(del_r, 6.0, ROSE.with_alpha(0.32), 0.9);
+            draw_icon(d2d, "trash", del_r.x + 9.5, del_r.y + 9.5, 9.5, ROSE);
+            layout.push(del_r, HitAction::UtilDeleteSavedColor(hex.clone()), CursorKind::Hand, 24);
+            del_r.x - 5.0
+        } else {
+            copy_r.x - 5.0
+        };
+
+        if state.ocr_result.is_some() {
+            let ocr_chip = Rect::new(right_edge - 40.0, cr.y + (bar_h - 19.0) * 0.5, 40.0, 19.0);
+            d2d.fill_round_rect(ocr_chip, 9.5, SKY.with_alpha(0.16));
+            d2d.stroke_round_rect(ocr_chip, 9.5, SKY.with_alpha(0.42), 1.0);
+            d2d.draw_text("OCR", ocr_chip, 9.2, 700, SKY, 1, false);
+            layout.push(ocr_chip, HitAction::UtilShowOcrBar(true), CursorKind::Hand, 24);
+            right_edge = ocr_chip.x - 5.0;
+        }
+
+        let show_rgb = (state.prod.saved_colors.len() <= 1 && state.ocr_result.is_none()) || cr.w >= 540.0;
+        let label = if show_rgb {
+            format!("{hex} · RGB({pr},{pg},{pb})")
+        } else {
+            hex.clone()
+        };
+        let label_w = if show_rgb { 156.0 } else { 62.0 };
+        d2d.draw_text(&label, Rect::new(cr.x + 28.0, cr.y, label_w, cr.h), 10.0, 700, WHITE, 0, false);
+
+        // Inline Saved Color Palette swatches (click any swatch to select & copy HEX!)
+        let mut sx = cr.x + 31.0 + label_w;
+        if !state.prod.saved_colors.is_empty() && right_edge - sx >= 22.0 {
+            d2d.draw_line(sx - 4.0, cr.y + 6.0, sx - 4.0, cr.bottom() - 6.0, WHITE.with_alpha(0.14), 1.0);
+            sx += 3.0;
+            for sc in state.prod.saved_colors.iter() {
+                if sx + 16.0 > right_edge {
+                    break;
+                }
+                let chip = Rect::new(sx, cr.y + (bar_h - 15.0) * 0.5, 15.0, 15.0);
+                let scol = Rgba::new(sc.r as f32 / 255.0, sc.g as f32 / 255.0, sc.b as f32 / 255.0, 1.0);
+                let sel = sc.hex.eq_ignore_ascii_case(&hex);
+                d2d.fill_round_rect(chip, 5.0, scol);
+                d2d.stroke_round_rect(
+                    chip,
+                    5.0,
+                    if sel { WHITE } else { WHITE.with_alpha(0.28) },
+                    if sel { 1.5 } else { 0.9 },
+                );
+                layout.push(chip, HitAction::UtilSelectSavedColor(sc.hex.clone()), CursorKind::Hand, 24);
+                sx += 19.0;
+            }
+        }
+        split_y += bar_h + gap;
     }
 
-    // Bottom 7/5 Split: Left Quick Notes + Right Mở nhanh launcher
-    let split_h = (area.bottom() - split_y).max(60.0);
-    let left_w = area.w * 0.58 - gap * 0.5;
+    // Bottom Split: Left Quick Notes (56%) + Right Mở nhanh launcher (44%)
+    // Both cards share exact same inner top/bottom padding so they align flush with ZERO overflow!
+    let split_h = (area.bottom() - split_y).max(66.0);
+    let left_w = area.w * 0.56 - gap * 0.5;
     let right_w = area.w - left_w - gap;
+    let inner_top = 25.0;
+    let inner_bot = 8.0;
+    let inner_h = (split_h - inner_top - inner_bot).max(32.0);
 
     let note_card = Rect::new(area.x, split_y, left_w, split_h);
     draw_nusa_card(d2d, note_card, 12.0);
-    d2d.draw_text("Ghi chú nhanh", Rect::new(note_card.x + 10.0, note_card.y + 6.0, left_w - 20.0, 16.0), 10.5, 700, INK_MUTED, 0, false);
-    draw_input_box(
+    d2d.draw_text("Ghi chú nhanh", Rect::new(note_card.x + 10.0, note_card.y + 6.0, left_w - 86.0, 16.0), 10.5, 700, INK_MUTED, 0, false);
+    let note_len = state.input_text(&InputFieldId::QuickNotes).chars().count();
+    let badge_txt = if note_len > 0 {
+        format!("{note_len}")
+    } else {
+        "Tự lưu".to_string()
+    };
+    d2d.fill_circle(note_card.right() - 52.0, note_card.y + 14.0, 2.5, EMERALD.with_alpha(0.85));
+    d2d.draw_text(&badge_txt, Rect::new(note_card.right() - 46.0, note_card.y + 6.0, 38.0, 16.0), 9.2, 600, EMERALD.with_alpha(0.85), 0, false);
+    draw_notes_area(
         d2d,
         state,
-        Rect::new(note_card.x + 8.0, note_card.y + 24.0, left_w - 16.0, (split_h - 32.0).max(26.0)),
+        Rect::new(note_card.x + 8.0, note_card.y + inner_top, left_w - 16.0, inner_h),
         InputFieldId::QuickNotes,
         "Gõ ghi chú tự động lưu xuống máy...",
-        false,
         glow[0],
         layout,
     );
@@ -1777,30 +2147,59 @@ pub fn render_utilities_page(
     let lnch = Rect::new(note_card.right() + gap, split_y, right_w, split_h);
     draw_nusa_card(d2d, lnch, 12.0);
     d2d.draw_text("Mở nhanh", Rect::new(lnch.x + 10.0, lnch.y + 6.0, right_w - 20.0, 16.0), 10.5, 700, INK_MUTED, 0, false);
-    let mut quick_items: Vec<(String, HitAction)> = state
+    let mut quick_items: Vec<(String, &'static str, HitAction)> = state
         .config
         .custom_web_sources
         .iter()
         .take(2)
-        .map(|w| (format!("{} ↗", w.name), HitAction::OpenExternalUrl(w.url.clone())))
+        .map(|w| (format!("{} ↗", w.name), "link", HitAction::OpenExternalUrl(w.url.clone())))
         .collect();
-    for (lbl, cmd) in [
-        ("Terminal", "wt.exe"),
-        ("Explorer", "explorer.exe"),
-        ("Máy tính", "calc.exe"),
-        ("Notepad", "notepad.exe"),
+    for (lbl, ico, cmd) in [
+        ("Terminal", "bot", "wt.exe"),
+        ("Explorer", "folder", "explorer.exe"),
+        ("Máy tính", "grid", "calc.exe"),
+        ("Notepad", "file", "notepad.exe"),
     ] {
         if quick_items.len() >= 4 {
             break;
         }
-        quick_items.push((lbl.into(), HitAction::LaunchCommand(cmd.into())));
+        quick_items.push((lbl.into(), ico, HitAction::LaunchCommand(cmd.into())));
     }
-    let bw = (right_w - 22.0) * 0.5;
-    let bh = ((split_h - 36.0) * 0.5).clamp(22.0, 32.0);
-    for (i, (lbl, act)) in quick_items.into_iter().enumerate() {
+    let b_gap = if inner_h < 56.0 { 5.0 } else { 7.0 };
+    let bw = (right_w - 16.0 - b_gap) * 0.5;
+    let bh = ((inner_h - b_gap) * 0.5).clamp(14.0, 46.0);
+    let grid_h = bh * 2.0 + b_gap;
+    let grid_y = lnch.y + inner_top + ((inner_h - grid_h) * 0.5).max(0.0);
+    let hovered = state.hovered_action.as_deref();
+    for (i, (lbl, ico, act)) in quick_items.into_iter().enumerate() {
         let r = i / 2;
         let c = i % 2;
-        let br = Rect::new(lnch.x + 8.0 + (c as f32) * (bw + 6.0), lnch.y + 24.0 + (r as f32) * (bh + 6.0), bw, bh);
-        draw_mono_pill(d2d, br, &lbl, false, act, layout);
+        let br = Rect::new(
+            lnch.x + 8.0 + (c as f32) * (bw + b_gap),
+            grid_y + (r as f32) * (bh + b_gap),
+            bw,
+            bh,
+        );
+        let hkey = act.hover_key();
+        let is_hov = hovered == Some(hkey.as_str());
+        let rad = (bh * 0.36).clamp(7.0, 12.0);
+        d2d.fill_round_rect(br, rad, if is_hov { glow[0].with_alpha(0.20) } else { PILL_BG });
+        d2d.stroke_round_rect(
+            br,
+            rad,
+            if is_hov { glow[0].with_alpha(0.55) } else { PILL_BORDER },
+            1.0,
+        );
+        let ico_col = if is_hov { glow[0] } else { INK_PRIMARY };
+        if bh >= 38.0 {
+            draw_icon(d2d, ico, br.x + br.w * 0.5, br.y + bh * 0.35, 13.0, ico_col);
+            d2d.draw_text(&lbl, Rect::new(br.x + 4.0, br.y + bh * 0.56, br.w - 8.0, 15.0), 10.2, 600, INK_PRIMARY, 1, false);
+        } else if bh >= 22.0 && bw >= 82.0 {
+            draw_icon(d2d, ico, br.x + 15.0, br.y + bh * 0.5, 11.5, ico_col);
+            d2d.draw_text(&lbl, Rect::new(br.x + 25.0, br.y, br.w - 29.0, bh), 10.2, 600, INK_PRIMARY, 0, false);
+        } else {
+            d2d.draw_text(&lbl, br, 10.0, 600, INK_PRIMARY, 1, false);
+        }
+        layout.push(br, act, CursorKind::Hand, 22);
     }
 }

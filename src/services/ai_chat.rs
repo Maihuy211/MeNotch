@@ -52,6 +52,7 @@ pub struct AiRequest {
     pub provider: String,
     pub api_key: String,
     pub history: Vec<ChatMessage>,
+    pub language: crate::config::AppLanguage,
 }
 
 #[derive(Debug, Clone)]
@@ -353,7 +354,7 @@ fn dispatch_ai_request(req: &AiRequest) -> Result<String, String> {
                 .collect();
             let payload = json!({
                 "systemInstruction": {
-                    "parts": [{ "text": "Bạn là Mẻ, trợ lý AI gọn nhẹ tích hợp trên MeNotch. Trả lời ngắn gọn, rõ ràng bằng tiếng Việt trừ khi người dùng dùng ngôn ngữ khác." }]
+                    "parts": [{ "text": crate::i18n::ai_system_prompt(req.language) }]
                 },
                 "contents": contents
             });
@@ -417,7 +418,7 @@ fn dispatch_ai_request(req: &AiRequest) -> Result<String, String> {
             let payload = json!({
                 "model": req.model_id,
                 "max_tokens": 1024,
-                "system": "Bạn là Mẻ, trợ lý AI gọn nhẹ trên MeNotch. Trả lời súc tích, rõ ràng.",
+                "system": crate::i18n::ai_system_prompt(req.language),
                 "messages": msgs
             });
             let (code, body) = winhttp_post_json(
@@ -447,7 +448,7 @@ fn dispatch_ai_request(req: &AiRequest) -> Result<String, String> {
             };
             let mut msgs = vec![json!({
                 "role": "system",
-                "content": "Bạn là Mẻ, trợ lý AI gọn nhẹ trên MeNotch. Trả lời ngắn gọn, rõ ràng."
+                "content": crate::i18n::ai_system_prompt(req.language)
             })];
             for m in req.history.iter().rev().take(12).collect::<Vec<_>>().into_iter().rev() {
                 msgs.push(json!({ "role": m.role, "content": m.content }));

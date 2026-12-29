@@ -23,21 +23,21 @@ pub struct TabDef {
 }
 
 pub const ALL_TABS: &[TabDef] = &[
-    // 6 Core Essential Tabs (pinned by default)
+    // 6 Core Essential Tabs (pinned by default on fresh install)
     TabDef { id: "music", label: "Nhạc", desc: "Phát nhạc kiểu Nusa, ảnh bìa, lời đồng bộ & thanh tua" },
+    TabDef { id: "widgets", label: "Widget", desc: "Thời tiết trực tiếp, CPU/RAM, Pin Laptop & Tốc độ mạng" },
+    TabDef { id: "focus", label: "Pomo", desc: "Pomodoro vòng tròn, Uống nước & Hẹn giờ nhanh" },
+    TabDef { id: "tasks", label: "Lịch", desc: "Lịch tháng ô vuông & Công việc theo ngày" },
     TabDef { id: "ai", label: "AI", desc: "Chat AI đa model, lịch sử & tính toán tức thì" },
+    TabDef { id: "utilities", label: "Tiện ích", desc: "Smart OCR, Hút màu, Khóa máy, Ghi chú & Mở nhanh" },
+    // 7 Advanced Tabs (enable anytime in Settings -> Ghim tab)
     TabDef { id: "notifications", label: "Thông báo", desc: "Thông báo đa nguồn (Zalo, Lark, Messenger, Laptop)" },
     TabDef { id: "audio", label: "Âm thanh", desc: "Loa, Micro & trộn âm lượng từng ứng dụng (WASAPI)" },
-    TabDef { id: "widgets", label: "Widget", desc: "Thời tiết trực tiếp, CPU/RAM, Pin Laptop & Tốc độ mạng" },
-    TabDef { id: "tasks", label: "Lịch", desc: "Lịch tháng ô vuông & Công việc theo ngày" },
-    // 7 Advanced Tabs (enable anytime in Settings -> Ghim tab)
-    TabDef { id: "focus", label: "Pomo", desc: "Pomodoro vòng tròn, Uống nước & Hẹn giờ nhanh" },
     TabDef { id: "shelf", label: "Shelf", desc: "Kéo thả tệp tạm, gửi QR LAN & lịch sử Clipboard" },
     TabDef { id: "laptop", label: "Laptop", desc: "Mic nhanh, Giữ sáng, Âm nền tập trung & Cài đặt nhanh" },
     TabDef { id: "vault", label: "Bảo mật", desc: "Kho OTP 2FA, Kiểm dịch Link & Tự hủy TTL" },
     TabDef { id: "studio", label: "Studio", desc: "Quay/Chụp MP4+PNG, Nhắc chữ, QR LAN & Tua 60s" },
     TabDef { id: "agents", label: "AI Agent", desc: "Theo dõi các AI Agent đang chạy (Antigravity, Codex, Claude)" },
-    TabDef { id: "utilities", label: "Tiện ích", desc: "Smart OCR, Hút màu, Khóa máy, Ghi chú & Mở nhanh" },
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -187,6 +187,15 @@ pub struct ResizeDrag {
 }
 
 #[derive(Debug, Clone, Copy)]
+pub struct WindowDrag {
+    pub start_cursor_x: i32,
+    pub start_cursor_y: i32,
+    pub start_win_x: i32,
+    pub start_win_y: i32,
+    pub active: bool,
+}
+
+#[derive(Debug, Clone, Copy)]
 pub struct StripDrag {
     pub start_x: f32,
     pub start_scroll: f32,
@@ -237,11 +246,21 @@ pub struct AppState {
     pub active_resize: Option<ResizeDrag>,
     pub hovered_edge: Option<ResizeEdge>,
 
-    // Interactive NavBar scroll state (drag strip + interactive scrollbar, zero arrow buttons)
+    // Free-floating pill window drag state
+    pub active_window_drag: Option<WindowDrag>,
+
+    // Interactive NavBar scroll & smooth motion state (gliding active pill + page slide!)
     pub nav_scroll_x: f32,
     pub nav_max_scroll: f32,
     pub nav_client_w: f32,
     pub nav_scroll_w: f32,
+    pub nav_pill_x: f32,
+    pub nav_pill_w: f32,
+    pub nav_pill_target_x: f32,
+    pub nav_pill_target_w: f32,
+    pub nav_pill_init: bool,
+    pub page_trans_t: f32,
+    pub page_trans_dir: f32,
     pub nav_strip_drag: Option<StripDrag>,
     pub nav_bar_drag: Option<BarDrag>,
     pub nav_momentum_v: f32,
@@ -298,6 +317,8 @@ pub struct AppState {
     pub selected_date_iso: String,
     pub task_time_picker_open: bool,
     pub task_draft_time: Option<(u32, u32)>,
+    pub task_time_active_part: Option<u8>, // Some(0)=HH, Some(1)=MM, Some(2)=SS for direct digit typing
+    pub task_time_digit_buf: String,
     pub active_task_alarm: Option<crate::services::tasks::TaskItem>,
     pub task_alarm_last_ring: Instant,
 
@@ -328,9 +349,11 @@ pub struct AppState {
     pub link_triage_result: Option<Result<Vec<String>, String>>,
 
     pub eyedropper_active: bool,
+    pub snip_active: bool,
     pub picked_color: Option<PickedColor>,
     pub ocr_result: Option<Result<String, String>>,
     pub ocr_busy: bool,
+    pub util_show_ocr_bar: bool,
 }
 
 impl AppState {
@@ -343,6 +366,12 @@ impl AppState {
         let now = Local::now();
         let prod = ProductivityStore::load();
         let notes_init = prod.quick_notes.clone();
+        let initial_picked_color = prod.saved_colors.first().map(|c| PickedColor {
+            hex: c.hex.clone(),
+            r: c.r,
+            g: c.g,
+            b: c.b,
+        });
         let mut threads = load_chat_threads();
         let active_thread_id = if let Some(t) = threads.first() {
             t.id.clone()
@@ -373,10 +402,18 @@ impl AppState {
             active_tab: initial_tab,
             active_resize: None,
             hovered_edge: None,
+            active_window_drag: None,
             nav_scroll_x: 0.0,
             nav_max_scroll: 0.0,
             nav_client_w: 0.0,
             nav_scroll_w: 0.0,
+            nav_pill_x: 0.0,
+            nav_pill_w: 68.0,
+            nav_pill_target_x: 0.0,
+            nav_pill_target_w: 68.0,
+            nav_pill_init: false,
+            page_trans_t: 1.0,
+            page_trans_dir: 1.0,
             nav_strip_drag: None,
             nav_bar_drag: None,
             nav_momentum_v: 0.0,
@@ -419,6 +456,8 @@ impl AppState {
             selected_date_iso: now.format("%Y-%m-%d").to_string(),
             task_time_picker_open: false,
             task_draft_time: None,
+            task_time_active_part: None,
+            task_time_digit_buf: String::new(),
             active_task_alarm: None,
             task_alarm_last_ring: Instant::now(),
             pomo_mode: 0,
@@ -442,9 +481,11 @@ impl AppState {
             vault_sub_tab: 0,
             link_triage_result: None,
             eyedropper_active: false,
-            picked_color: None,
+            snip_active: false,
+            picked_color: initial_picked_color,
             ocr_result: None,
             ocr_busy: false,
+            util_show_ocr_bar: false,
         }
     }
 
@@ -490,6 +531,9 @@ impl AppState {
     }
 
     pub fn is_peek_sliver(&self) -> bool {
+        if self.config.is_free_floating() {
+            return false;
+        }
         !self.expanded
             && !self.is_recording
             && self.active_task_alarm.is_none()
@@ -582,7 +626,12 @@ impl AppState {
             0.0
         };
 
-        let pill_off_w = self.config.pill_width_offset.clamp(-60, 120) as f32;
+        let pill_size_delta: f32 = match self.config.notch_size {
+            NotchSize::Compact => -36.0,
+            NotchSize::Standard => 0.0,
+            NotchSize::Wide => 36.0,
+        };
+        let pill_off_w = (self.config.pill_width_offset.clamp(-60, 120) as f32) + pill_size_delta;
         let pill_off_h = self.config.pill_height_offset.clamp(-4, 16) as f32;
 
         if !self.expanded {
@@ -648,19 +697,11 @@ impl AppState {
                 };
             }
             if self.media.has_session && self.media.is_playing {
-                // Nusa 1.1 + Karaoke CompactPill: auto-display live synced lyrics in the pill AND
-                // smoothly grow/shrink pill width to hug every lyric line or track title!
-                let adj_pos = (self.media.position_secs + self.lyric_offset_secs).max(0.0);
-                let display_text = self
-                    .lyrics
-                    .active_line_text(adj_pos)
-                    .filter(|_| self.lyrics.synced)
-                    .unwrap_or(self.media.title.as_str());
-                let est_text_w = (display_text.chars().count() as f32) * 6.4;
-                let base_w = (est_text_w + 114.0).clamp(254.0, 468.0);
+                // Keep the compact pill at the user's configured fixed width (never auto-stretch
+                // to hug long song titles or lyrics — long text trims/clips cleanly inside).
                 let h = (34.0 + pill_off_h).clamp(28.0, 50.0);
                 return TargetDims {
-                    w: (base_w + pill_off_w).clamp(210.0, 540.0),
+                    w: (248.0 + pill_off_w).clamp(172.0, 420.0),
                     h,
                     r: if is_floating { h * 0.5 } else { 17.0 },
                     ear: if is_floating { 0.0 } else { 14.0 },
@@ -687,55 +728,61 @@ impl AppState {
             };
         }
 
-        let size_scale: f32 = match self.config.notch_size {
-            NotchSize::Compact => 0.90,
-            NotchSize::Standard => 1.0,
-            NotchSize::Wide => 1.09,
+        let (size_scale_w, size_delta_h): (f32, f32) = match self.config.notch_size {
+            NotchSize::Compact => (0.78, -46.0),
+            NotchSize::Standard => (1.0, 0.0),
+            NotchSize::Wide => (1.16, 32.0),
         };
+
+        let util_has_bar = self.picked_color.is_some()
+            || !self.prod.saved_colors.is_empty()
+            || self.ocr_result.is_some();
 
         let (base_w, base_h): (f32, f32) = match self.active_tab.as_str() {
             "music" => {
                 if self.media.has_session && self.music_karaoke_stage {
-                    (632.0, 260.0)
+                    (648.0, 276.0)
                 } else if self.media.has_session && self.music_lyrics_open {
-                    (624.0, 244.0)
+                    (640.0, 260.0)
                 } else if self.media.has_session {
-                    (544.0, 224.0)
+                    (564.0, 238.0)
                 } else {
-                    (532.0, 206.0)
+                    (556.0, 218.0)
                 }
             }
             "ai" => {
                 let has_msgs = self.active_chat_thread().is_some_and(|t| !t.messages.is_empty());
-                if self.ai_history_open { (610.0, 344.0) } else if has_msgs { (556.0, 336.0) } else { (544.0, 304.0) }
+                if self.ai_history_open { (624.0, 352.0) } else if has_msgs { (576.0, 344.0) } else { (564.0, 312.0) }
             }
-            "notifications" => (540.0, 294.0),
-            "audio" => (540.0, 276.0),
-            "widgets" => (544.0, 288.0),
-            "shelf" => (544.0, 276.0),
-            "focus" => (544.0, 276.0),
-            "laptop" => (548.0, 290.0),
-            "tasks" => (596.0, 308.0),
-            "studio" => (580.0, 304.0),
-            "agents" => (556.0, 276.0),
-            "vault" => (564.0, 296.0),
-            "utilities" => (556.0, 296.0),
-            _ => (536.0, 248.0),
+            "notifications" => (560.0, 300.0),
+            "audio" => (560.0, 286.0),
+            "widgets" => (564.0, 298.0),
+            "shelf" => (560.0, 286.0),
+            "focus" => (564.0, 286.0),
+            "laptop" => (564.0, 298.0),
+            "tasks" => (608.0, 316.0),
+            "studio" => (588.0, 312.0),
+            "agents" => (564.0, 284.0),
+            "vault" => (576.0, 304.0),
+            "utilities" => (568.0, if util_has_bar { 320.0 } else { 296.0 }),
+            _ => (560.0, 268.0),
         };
 
-        let mut w = ((base_w * size_scale).round() + self.config.notch_width_offset as f32)
-            .clamp(380.0, 796.0);
+        let mut w = ((base_w * size_scale_w).round() + self.config.notch_width_offset as f32)
+            .clamp(404.0, 796.0);
         // When user explicitly toggles `Lời` or `Karaoke` ON, always guarantee comfortable width!
         if self.active_tab == "music" && self.media.has_session && (self.music_lyrics_open || self.music_karaoke_stage) {
-            w = w.max(524.0);
+            w = w.max(540.0);
         }
         // When user explicitly opens AI History sidebar, guarantee comfortable split width even at Compact -80/-120px!
         if self.active_tab == "ai" && self.ai_history_open {
-            w = w.max(532.0);
+            w = w.max(544.0);
         }
-        let mut h = (base_h + self.config.notch_height_offset as f32).clamp(200.0, 512.0);
+        let mut h = (base_h + size_delta_h + self.config.notch_height_offset as f32).clamp(196.0, 512.0);
         if self.active_tab == "ai" {
-            h = h.max(if self.ai_history_open { 294.0 } else { 268.0 });
+            h = h.max(if self.ai_history_open { 286.0 } else { 256.0 });
+        } else if self.active_tab == "utilities" {
+            h = h.max(if util_has_bar { 252.0 } else { 228.0 });
         }
         TargetDims {
             w,
@@ -824,5 +871,38 @@ mod tests {
         let d = st.compute_target_dims();
         assert!(d.w >= 530.0, "AI history split must expand to >= 530px even at -120px offset, got {}", d.w);
         assert!(d.h >= 280.0, "AI history split must stay >= 280px tall even at -45px offset, got {}", d.h);
+    }
+
+    #[test]
+    fn utilities_tab_maintains_balanced_dimensions_even_at_min_compact_offset() {
+        let mut st = AppState::new(AppConfig::default());
+        st.expanded = true;
+        st.active_tab = "utilities".into();
+        st.picked_color = Some(PickedColor { hex: "#38BDF8".into(), r: 56, g: 189, b: 248 });
+        st.config.notch_size = NotchSize::Compact;
+        st.config.notch_width_offset = 0;
+        st.config.notch_height_offset = 0;
+        let compact = st.compute_target_dims();
+
+        st.config.notch_size = NotchSize::Standard;
+        let std_d = st.compute_target_dims();
+        assert!(std_d.w - compact.w >= 100.0, "Compact ({}) must be clearly narrower than Standard ({})", compact.w, std_d.w);
+        assert!(std_d.h - compact.h >= 36.0, "Compact ({}) must be clearly shorter than Standard ({})", compact.h, std_d.h);
+        assert!(compact.w >= 404.0 && compact.h >= 252.0);
+    }
+
+    #[test]
+    fn compact_pill_width_stays_fixed_for_long_song_titles() {
+        let mut st = AppState::new(AppConfig::default());
+        st.expanded = false;
+        st.other_app_active = false;
+        st.config.pill_width_offset = 0;
+        let idle = st.compute_target_dims();
+
+        st.media.has_session = true;
+        st.media.is_playing = true;
+        st.media.title = "MOMENT 2 : “ Khi cơn mơ dần phai ” - Tez ( không suy ) OFFICIAL MV".into();
+        let playing = st.compute_target_dims();
+        assert_eq!(playing.w, idle.w, "Playing pill must keep the configured fixed width");
     }
 }

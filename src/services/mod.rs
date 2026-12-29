@@ -8,6 +8,7 @@ pub mod lyrics;
 pub mod notifications;
 pub mod secrets;
 pub mod smtc;
+pub mod snip_studio;
 pub mod sound;
 pub mod system_stats;
 pub mod tasks;

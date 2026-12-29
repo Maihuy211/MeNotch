@@ -8,14 +8,14 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Duration;
-use windows::core::{w, HSTRING, Interface, PCWSTR};
+use windows::core::{w, HSTRING, Interface, PCWSTR, VARIANT};
 use windows::Media::Control::{
     GlobalSystemMediaTransportControlsSession,
     GlobalSystemMediaTransportControlsSessionManager,
     GlobalSystemMediaTransportControlsSessionPlaybackStatus,
 };
 use windows::Storage::Streams::{Buffer, InputStreamOptions};
-use windows::Win32::Foundation::{FILETIME, HWND};
+use windows::Win32::Foundation::{BOOL, FILETIME, HWND, LPARAM};
 use windows::Win32::Graphics::Imaging::{
     CLSID_WICImagingFactory, GUID_WICPixelFormat32bppPBGRA, IWICImagingFactory,
     WICBitmapDitherTypeNone, WICBitmapPaletteTypeCustom, WICDecodeMetadataCacheOnDemand,
@@ -31,8 +31,14 @@ use windows::Win32::System::Com::{
     COINIT_MULTITHREADED,
 };
 use windows::Win32::System::SystemInformation::GetSystemTimeAsFileTime;
+use windows::Win32::UI::Accessibility::{
+    CUIAutomation, IUIAutomation, TreeScope_Descendants, UIA_ControlTypePropertyId,
+    UIA_TabItemControlTypeId,
+};
 use windows::Win32::UI::Shell::SHCreateMemStream;
-use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
+use windows::Win32::UI::WindowsAndMessaging::{
+    EnumWindows, GetClassNameW, GetWindowTextW, IsWindowVisible, PostMessageW,
+};
 
 #[derive(Debug, Clone)]
 pub enum MediaCommand {
@@ -85,6 +91,205 @@ fn is_browser_source(source_app: &str) -> bool {
         source_app,
         "Chrome" | "Edge" | "Cốc Cốc" | "Firefox" | "Brave" | "Opera"
     )
+}
+
+fn classify_web_player_from_title(window_title: &str) -> Option<&'static str> {
+    let low = window_title.to_lowercase();
+    for (needle, label) in [
+        ("youtube music", "YouTube Music"),
+        ("music.youtube", "YouTube Music"),
+        (" - youtube", "YouTube"),
+        ("| youtube", "YouTube"),
+        ("youtube", "YouTube"),
+        ("open.spotify", "Spotify"),
+        ("spotify", "Spotify"),
+        ("soundcloud", "SoundCloud"),
+        ("apple music", "Apple Music"),
+        ("zing mp3", "Zing MP3"),
+        ("zingmp3", "Zing MP3"),
+        ("nhaccuatui", "NhacCuaTui"),
+        ("tiktok", "TikTok"),
+        ("netflix", "Netflix"),
+        ("twitch", "Twitch"),
+        ("bilibili", "Bilibili"),
+        ("deezer", "Deezer"),
+        ("tidal", "Tidal"),
+        ("facebook", "Facebook"),
+    ] {
+        if low.contains(needle) {
+            return Some(label);
+        }
+    }
+    if window_title.contains(" • ") {
+        // Exact Spotify Web tab title format: "Song Title • Artist Name"
+        return Some("Spotify");
+    }
+    None
+}
+
+/// Scans ALL open tabs (including background tabs!) inside Chromium/Firefox browser windows
+/// via native Windows UI Automation to find the exact web player playing `track_title`/`artist`.
+fn detect_web_source_from_browser_tabs(
+    track_needle: &str,
+    artist_needle: &str,
+) -> Option<&'static str> {
+    if track_needle.is_empty() && artist_needle.is_empty() {
+        return None;
+    }
+
+    unsafe {
+        let Ok(uia): Result<IUIAutomation, _> =
+            CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER)
+        else {
+            return None;
+        };
+        let prop_val = VARIANT::from(UIA_TabItemControlTypeId.0);
+        let Ok(cond) = uia.CreatePropertyCondition(UIA_ControlTypePropertyId, &prop_val) else {
+            return None;
+        };
+
+        let mut browser_hwnds: Vec<HWND> = Vec::new();
+        unsafe extern "system" fn collect_cb(hwnd: HWND, lp: LPARAM) -> BOOL {
+            if !IsWindowVisible(hwnd).as_bool() {
+                return BOOL(1);
+            }
+            let mut cls = [0u16; 48];
+            let len = GetClassNameW(hwnd, &mut cls) as usize;
+            if len == 0 {
+                return BOOL(1);
+            }
+            let cls_name = String::from_utf16_lossy(&cls[..len]);
+            if cls_name == "Chrome_WidgetWin_1" || cls_name == "MozillaWindowClass" {
+                let out = &mut *(lp.0 as *mut Vec<HWND>);
+                out.push(hwnd);
+            }
+            BOOL(1)
+        }
+        let _ = EnumWindows(Some(collect_cb), LPARAM(&mut browser_hwnds as *mut _ as isize));
+
+        for hwnd in browser_hwnds {
+            let Ok(el) = uia.ElementFromHandle(hwnd) else {
+                continue;
+            };
+            let Ok(tabs) = el.FindAll(TreeScope_Descendants, &cond) else {
+                continue;
+            };
+            let cnt = tabs.Length().unwrap_or(0);
+            for i in 0..cnt {
+                let Ok(tab) = tabs.GetElement(i) else {
+                    continue;
+                };
+                let Ok(name_bstr) = tab.CurrentName() else {
+                    continue;
+                };
+                let name = name_bstr.to_string();
+                if name.is_empty() {
+                    continue;
+                }
+                let low = name.to_lowercase();
+                let hit_track = !track_needle.is_empty() && low.contains(track_needle);
+                let hit_artist = !artist_needle.is_empty() && low.contains(artist_needle);
+                if hit_track || hit_artist {
+                    if let Some(site) = classify_web_player_from_title(&name) {
+                        return Some(site);
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Resolves the actual playing web service (YouTube, YouTube Music, Spotify Web, SoundCloud...)
+/// from SMTC metadata, raw AUMID, active window titles, and background browser tabs (UI Automation).
+fn detect_web_media_source(
+    browser_name: &str,
+    aumid: &str,
+    album: &str,
+    subtitle: &str,
+    track_title: &str,
+    artist: &str,
+) -> Option<&'static str> {
+    // 1. Check SMTC metadata directly (some PWAs & web players populate these)
+    for field in [aumid, album, subtitle] {
+        if !field.trim().is_empty() {
+            if let Some(site) = classify_web_player_from_title(field) {
+                return Some(site);
+            }
+        }
+    }
+
+    let cleaned_track: String = track_title.trim().to_lowercase().chars().take(20).collect();
+    let cleaned_artist: String = artist.trim().to_lowercase().chars().take(18).collect();
+    let needle = if cleaned_track.chars().count() >= 4 {
+        cleaned_track.as_str()
+    } else {
+        ""
+    };
+    let artist_needle = if cleaned_artist.chars().count() >= 4 {
+        cleaned_artist.as_str()
+    } else {
+        ""
+    };
+
+    // 2. Fast check: active visible browser window titles (0ms overhead)
+    struct ScanCtx<'a> {
+        track_needle: &'a str,
+        artist_needle: &'a str,
+        browser_low: &'a str,
+        exact_match: Option<&'static str>,
+    }
+
+    unsafe extern "system" fn enum_cb(hwnd: HWND, lparam: LPARAM) -> BOOL {
+        if !IsWindowVisible(hwnd).as_bool() {
+            return BOOL(1);
+        }
+        let mut buf = [0u16; 320];
+        let len = GetWindowTextW(hwnd, &mut buf) as usize;
+        if len == 0 {
+            return BOOL(1);
+        }
+        let title = String::from_utf16_lossy(&buf[..len]);
+        let low = title.to_lowercase();
+        let ctx = &mut *(lparam.0 as *mut ScanCtx<'_>);
+        let is_browser_win = low.contains(ctx.browser_low)
+            || low.contains("chrome")
+            || low.contains("edge")
+            || low.contains("cốc cốc")
+            || low.contains("firefox")
+            || low.contains("brave")
+            || low.contains("opera");
+        if !is_browser_win {
+            return BOOL(1);
+        }
+
+        let match_track = !ctx.track_needle.is_empty() && low.contains(ctx.track_needle);
+        let match_artist = !ctx.artist_needle.is_empty() && low.contains(ctx.artist_needle);
+        if match_track || match_artist {
+            if let Some(site) = classify_web_player_from_title(&title) {
+                ctx.exact_match = Some(site);
+                return BOOL(0);
+            }
+        }
+        BOOL(1)
+    }
+
+    let browser_low = browser_name.to_lowercase();
+    let mut ctx = ScanCtx {
+        track_needle: needle,
+        artist_needle,
+        browser_low: browser_low.as_str(),
+        exact_match: None,
+    };
+    unsafe {
+        let _ = EnumWindows(Some(enum_cb), LPARAM(&mut ctx as *mut _ as isize));
+    }
+    if ctx.exact_match.is_some() {
+        return ctx.exact_match;
+    }
+
+    // 3. Background tab check via Windows UI Automation (finds Spotify/YouTube even when user is on ChatGPT!)
+    detect_web_source_from_browser_tabs(needle, artist_needle)
 }
 
 /// Detects circular/shaped generic browser app icons (Chrome, Edge, Cốc Cốc, Firefox, Brave)
@@ -490,10 +695,15 @@ fn read_media_snapshot(
         return MediaSnapshot::default();
     };
 
-    let source_app = session
+    let raw_aumid = session
         .SourceAppUserModelId()
-        .map(|s| friendly_source_app(&s.to_string()))
-        .unwrap_or_else(|_| "Media".to_string());
+        .map(|s| s.to_string())
+        .unwrap_or_default();
+    let source_app = if raw_aumid.is_empty() {
+        "Media".to_string()
+    } else {
+        friendly_source_app(&raw_aumid)
+    };
 
     let is_playing = session
         .GetPlaybackInfo()
@@ -538,6 +748,7 @@ fn read_media_snapshot(
     let title = props.Title().map(|s| s.to_string()).unwrap_or_default();
     let artist = props.Artist().map(|s| s.to_string()).unwrap_or_default();
     let album = props.AlbumTitle().map(|s| s.to_string()).unwrap_or_default();
+    let subtitle = props.Subtitle().map(|s| s.to_string()).unwrap_or_default();
 
     if title.trim().is_empty() && artist.trim().is_empty() {
         return MediaSnapshot::default();
@@ -550,6 +761,38 @@ fn read_media_snapshot(
     let track_key = hasher.finish().max(1);
 
     let browser = is_browser_source(&source_app);
+    let display_source_app = if browser {
+        thread_local! {
+            static LAST_WEB_SITE: std::cell::Cell<(u64, Option<&'static str>, Option<std::time::Instant>)> =
+                const { std::cell::Cell::new((0, None, None)) };
+        }
+        LAST_WEB_SITE.with(|cell| {
+            let (prev_key, prev_site, prev_scan) = cell.get();
+            if prev_key == track_key {
+                if let Some(site) = prev_site {
+                    return site.to_string();
+                }
+                // Throttle UIA retries to once every 3s if unresolved
+                if prev_scan.is_some_and(|t| t.elapsed() < Duration::from_secs(3)) {
+                    return source_app.clone();
+                }
+            }
+            let detected = detect_web_media_source(
+                &source_app,
+                &raw_aumid,
+                &album,
+                &subtitle,
+                &title,
+                &artist,
+            );
+            cell.set((track_key, detected, Some(std::time::Instant::now())));
+            detected
+                .map(|s| s.to_string())
+                .unwrap_or_else(|| source_app.clone())
+        })
+    } else {
+        source_app.clone()
+    };
 
     // Check if track changed: remember previous track's raw thumbnail hash so if Chrome/YouTube
     // hasn't swapped out the OLD song's cover yet, we reject the stale cover & wait for the real new one!
@@ -638,7 +881,7 @@ fn read_media_snapshot(
         title,
         artist,
         album,
-        source_app,
+        source_app: display_source_app,
         source_index: source_idx as u8,
         source_count: source_count.min(99) as u8,
         position_secs,
@@ -834,5 +1077,30 @@ mod tests {
         let q = clean_art_search_term("Wrong Times (Remake)", "YoungPuppy, Dangrangto");
         assert_eq!(q, "Wrong Times YoungPuppy, Dangrangto");
         assert!(has_token_overlap(&q, "Wrong Times YoungPuppy Dangrangto"));
+    }
+
+    #[test]
+    fn classifies_web_music_players_from_browser_tab_titles() {
+        assert_eq!(
+            classify_web_player_from_title("(964) MOMENT 2 - YouTube - Google Chrome"),
+            Some("YouTube")
+        );
+        assert_eq!(
+            classify_web_player_from_title("Lofi Girl - YouTube Music - Google Chrome"),
+            Some("YouTube Music")
+        );
+        assert_eq!(
+            classify_web_player_from_title("Spotify – Web Player: Music for everyone"),
+            Some("Spotify")
+        );
+        assert_eq!(
+            classify_web_player_from_title("Stream track by artist | SoundCloud"),
+            Some("SoundCloud")
+        );
+        assert_eq!(
+            classify_web_player_from_title("Bâng Khuâng • JustaTee"),
+            Some("Spotify")
+        );
+        assert_eq!(classify_web_player_from_title("GitHub - Google Chrome"), None);
     }
 }

@@ -78,14 +78,29 @@ impl LanShareServer {
                             let _ = stream.set_nonblocking(false);
                             let mut req_buf = [0u8; 1024];
                             let _ = stream.read(&mut req_buf);
-                            if let Ok(bytes) = std::fs::read(&serve_path) {
+                            if let Ok(mut f) = std::fs::File::open(&serve_path) {
+                                let len = f.metadata().map(|m| m.len()).unwrap_or(0);
+                                let ascii_name: String = serve_name
+                                    .chars()
+                                    .map(|c| if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') { c } else { '_' })
+                                    .collect();
+                                let utf8_encoded: String = serve_name
+                                    .as_bytes()
+                                    .iter()
+                                    .map(|&b| {
+                                        if b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_') {
+                                            (b as char).to_string()
+                                        } else {
+                                            format!("%{b:02X}")
+                                        }
+                                    })
+                                    .collect();
                                 let header = format!(
-                                    "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Disposition: attachment; filename=\"{}\"\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                                    serve_name.replace('"', "_"),
-                                    bytes.len()
+                                    "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Disposition: attachment; filename=\"{ascii_name}\"; filename*=UTF-8''{utf8_encoded}\r\nContent-Length: {len}\r\nConnection: close\r\n\r\n"
                                 );
-                                let _ = stream.write_all(header.as_bytes());
-                                let _ = stream.write_all(&bytes);
+                                if stream.write_all(header.as_bytes()).is_ok() {
+                                    let _ = std::io::copy(&mut f, &mut stream);
+                                }
                             }
                         }
                         Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {

@@ -1,4 +1,4 @@
-use crate::config::{AppBackground, Rgba};
+use crate::config::{AppBackground, AppLanguage, Rgba};
 use crate::render::layout::Rect;
 use std::collections::HashMap;
 use std::path::Path;
@@ -89,6 +89,7 @@ pub struct D2DRenderer {
     pub dpi_scale: f32,
     pub width_px: u32,
     pub height_px: u32,
+    pub language: AppLanguage,
     text_formats: HashMap<TextStyleKey, IDWriteTextFormat>,
     album_bitmap_key: u64,
     album_bitmap: Option<ID2D1Bitmap>,
@@ -264,6 +265,7 @@ impl D2DRenderer {
                 dpi_scale,
                 width_px,
                 height_px,
+                language: AppLanguage::Vi,
                 text_formats: HashMap::new(),
                 album_bitmap_key: 0,
                 album_bitmap: None,
@@ -964,8 +966,9 @@ impl D2DRenderer {
     }
 
     pub fn measure_text_width(&mut self, text: &str, size: f32, weight: u16) -> f32 {
+        let resolved = crate::i18n::translate(self.language, text);
         let fmt = self.text_format(size, weight, 0, false);
-        let wide: Vec<u16> = text.encode_utf16().collect();
+        let wide: Vec<u16> = resolved.encode_utf16().collect();
         unsafe {
             if let Ok(layout) = self.dwrite.CreateTextLayout(&wide, &fmt, 2000.0, 100.0) {
                 let mut metrics = Default::default();
@@ -974,7 +977,7 @@ impl D2DRenderer {
                 }
             }
         }
-        (text.chars().count() as f32) * size * 0.55
+        (resolved.chars().count() as f32) * size * 0.55
     }
 
     pub fn draw_text(
@@ -990,8 +993,9 @@ impl D2DRenderer {
         if text.is_empty() || r.w <= 1.0 || r.h <= 1.0 {
             return;
         }
+        let resolved = crate::i18n::translate(self.language, text);
         let fmt = self.text_format(size, weight, align, wrap);
-        let wide: Vec<u16> = text.encode_utf16().collect();
+        let wide: Vec<u16> = resolved.encode_utf16().collect();
         unsafe {
             self.solid_brush.SetColor(&to_color(color));
             self.ctx.DrawText(

@@ -64,6 +64,41 @@ pub fn shift_hhmmss(h: u32, m: u32, s: u32, delta_secs: i32) -> (u32, u32, u32) 
     (nh, nm, ns)
 }
 
+/// Converts 24-hour `0..=23` to international 12-hour `(1..=12, is_pm)`.
+pub fn to_12h(h24: u32) -> (u32, bool) {
+    let h = h24 % 24;
+    let is_pm = h >= 12;
+    let h12 = match h % 12 {
+        0 => 12,
+        x => x,
+    };
+    (h12, is_pm)
+}
+
+/// Converts international 12-hour `(1..=12, is_pm)` back to 24-hour `0..=23`.
+pub fn from_12h(h12: u32, is_pm: bool) -> u32 {
+    let h = h12.clamp(1, 12) % 12;
+    if is_pm { h + 12 } else { h }
+}
+
+/// Formats 24-hour `(h, m, s)` as `"HH:MM:SS AM/PM"` for international display.
+pub fn format_12h_hhmmss(h24: u32, m: u32, s: u32) -> String {
+    let (h12, is_pm) = to_12h(h24);
+    let suffix = if is_pm { "PM" } else { "AM" };
+    format!("{:02}:{:02}:{:02} {suffix}", h12, m % 60, s % 60)
+}
+
+/// Compact badge display: `"06:15 PM"` when seconds == 0, else `"06:15:30 PM"`.
+pub fn format_12h_badge(h24: u32, m: u32, s: u32) -> String {
+    let (h12, is_pm) = to_12h(h24);
+    let suffix = if is_pm { "PM" } else { "AM" };
+    if s % 60 == 0 {
+        format!("{:02}:{:02} {suffix}", h12, m % 60)
+    } else {
+        format!("{:02}:{:02}:{:02} {suffix}", h12, m % 60, s % 60)
+    }
+}
+
 #[allow(dead_code)]
 pub fn parse_hhmm(s: &str) -> Option<(u32, u32)> {
     parse_hhmmss(s).map(|(h, m, _)| (h, m))
@@ -88,6 +123,14 @@ pub struct TtlScratchItem {
     pub label: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SavedColor {
+    pub hex: String,
+    pub r: u8,
+    pub g: u8,
+    pub b: u8,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ProductivityStore {
@@ -97,6 +140,7 @@ pub struct ProductivityStore {
     pub water_date_iso: String,
     pub teleprompter_script: String,
     pub ttl_items: Vec<TtlScratchItem>,
+    pub saved_colors: Vec<SavedColor>,
 }
 
 impl Default for ProductivityStore {
@@ -116,6 +160,7 @@ impl Default for ProductivityStore {
             water_date_iso: today,
             teleprompter_script: "Xin chào mọi người!\nHôm nay mình giới thiệu MeNotch phiên bản Rust thuần siêu nhẹ.\nChỉ tốn ~22 MB RAM, chạy mượt 60-120fps ngay trên cạnh trên màn hình.\nCảm ơn bạn đã theo dõi!".into(),
             ttl_items: Vec::new(),
+            saved_colors: Vec::new(),
         }
     }
 }
@@ -149,6 +194,32 @@ impl ProductivityStore {
         }
         if let Ok(json) = serde_json::to_string_pretty(self) {
             let _ = fs::write(p, json);
+        }
+    }
+
+    pub fn insert_saved_color_mem(&mut self, hex: &str, r: u8, g: u8, b: u8) {
+        let norm = hex.to_uppercase();
+        self.saved_colors.retain(|c| !c.hex.eq_ignore_ascii_case(&norm));
+        self.saved_colors.insert(0, SavedColor { hex: norm, r, g, b });
+        if self.saved_colors.len() > 12 {
+            self.saved_colors.truncate(12);
+        }
+    }
+
+    pub fn add_saved_color(&mut self, hex: &str, r: u8, g: u8, b: u8) {
+        self.insert_saved_color_mem(hex, r, g, b);
+        self.save();
+    }
+
+    pub fn remove_saved_color_mem(&mut self, hex: &str) -> bool {
+        let before = self.saved_colors.len();
+        self.saved_colors.retain(|c| !c.hex.eq_ignore_ascii_case(hex));
+        self.saved_colors.len() != before
+    }
+
+    pub fn remove_saved_color(&mut self, hex: &str) {
+        if self.remove_saved_color_mem(hex) {
+            self.save();
         }
     }
 }
@@ -213,5 +284,32 @@ mod tests {
         assert_eq!(parse_hhmmss("12:60:00"), None);
         assert_eq!(shift_hhmmss(23, 58, 10, 300), (0, 3, 10));
         assert_eq!(format_hhmmss(8, 30, 5), "08:30:05");
+        assert_eq!(to_12h(0), (12, false));
+        assert_eq!(to_12h(11), (11, false));
+        assert_eq!(to_12h(12), (12, true));
+        assert_eq!(to_12h(18), (6, true));
+        assert_eq!(from_12h(12, false), 0);
+        assert_eq!(from_12h(12, true), 12);
+        assert_eq!(from_12h(6, true), 18);
+        assert_eq!(format_12h_hhmmss(18, 14, 19), "06:14:19 PM");
+        assert_eq!(format_12h_badge(9, 5, 0), "09:05 AM");
+        assert_eq!(format_12h_badge(18, 14, 19), "06:14:19 PM");
+    }
+
+    #[test]
+    fn saved_colors_dedup_move_to_front_and_cap_at_12() {
+        let mut store = ProductivityStore::default();
+        for i in 0..15u8 {
+            store.insert_saved_color_mem(&format!("#{:02x}1020", i), i, 16, 32);
+        }
+        assert_eq!(store.saved_colors.len(), 12);
+        assert_eq!(store.saved_colors[0].hex, "#0E1020");
+        // Re-inserting an older color promotes it to index 0 without duplicating
+        store.insert_saved_color_mem("#051020", 5, 16, 32);
+        assert_eq!(store.saved_colors.len(), 12);
+        assert_eq!(store.saved_colors[0].hex, "#051020");
+        assert!(store.remove_saved_color_mem("#051020"));
+        assert_eq!(store.saved_colors.len(), 11);
+        assert!(!store.remove_saved_color_mem("#FFFFFF"));
     }
 }

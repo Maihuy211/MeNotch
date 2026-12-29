@@ -123,6 +123,7 @@ pub fn render_notch_frame(
     layout: &mut FrameLayout,
 ) {
     layout.clear();
+    d2d.language = state.config.language;
     if state.fullscreen_hidden {
         return;
     }
@@ -140,7 +141,7 @@ pub fn render_notch_frame(
 
     let body_x = match state.config.notch_anchor {
         NotchAnchor::Left => if is_floating { 16.0 } else { ear.max(12.0) + 12.0 },
-        NotchAnchor::Center => (canvas_w - w) * 0.5,
+        NotchAnchor::Center | NotchAnchor::Free => (canvas_w - w) * 0.5,
         NotchAnchor::Right => canvas_w - w - if is_floating { 16.0 } else { ear.max(12.0) + 12.0 },
     };
     let body = Rect::new(body_x.round(), top_gap.round(), w.round(), h.round());
@@ -201,31 +202,31 @@ pub fn render_notch_frame(
         NotchSurface::Classic => {
             if is_floating {
                 [
-                    (0.0, Rgba::new(0.022, 0.028, 0.048, 0.985)),
-                    (1.0, Rgba::new(0.008, 0.012, 0.024, 0.995)),
+                    (0.0, Rgba::new(0.018, 0.024, 0.042, 0.985)),
+                    (1.0, Rgba::new(0.006, 0.010, 0.020, 0.996)),
                 ]
             } else {
                 [
                     (0.0, Rgba::new(0.0, 0.0, 0.0, 1.0)),
-                    (1.0, Rgba::new(0.014, 0.018, 0.032, 1.0)),
+                    (1.0, Rgba::new(0.010, 0.014, 0.026, 1.0)),
                 ]
             }
         }
         NotchSurface::Smoky => [
-            (0.0, Rgba::new(0.082, 0.118, 0.176, 0.87)),
-            (1.0, Rgba::new(0.038, 0.055, 0.092, 0.92)),
+            (0.0, Rgba::new(0.068, 0.098, 0.152, 0.90)),
+            (1.0, Rgba::new(0.030, 0.044, 0.076, 0.94)),
         ],
         NotchSurface::Frosted => [
-            (0.0, Rgba::new(0.145, 0.185, 0.295, 0.76)),
-            (1.0, Rgba::new(0.072, 0.098, 0.172, 0.84)),
+            (0.0, Rgba::new(0.115, 0.155, 0.258, 0.82)),
+            (1.0, Rgba::new(0.056, 0.080, 0.148, 0.89)),
         ],
         NotchSurface::Liquid => [
-            (0.0, Rgba::new(0.08, 0.24, 0.38, 0.78)),
-            (1.0, Rgba::new(0.18, 0.10, 0.36, 0.84)),
+            (0.0, Rgba::new(0.058, 0.195, 0.325, 0.84)),
+            (1.0, Rgba::new(0.145, 0.082, 0.305, 0.89)),
         ],
         NotchSurface::Light => [
-            (0.0, Rgba::new(0.965, 0.978, 0.998, 0.95)),
-            (1.0, Rgba::new(0.895, 0.925, 0.968, 0.96)),
+            (0.0, Rgba::new(0.975, 0.984, 1.0, 0.97)),
+            (1.0, Rgba::new(0.895, 0.925, 0.972, 0.97)),
         ],
     };
 
@@ -235,8 +236,8 @@ pub fn render_notch_frame(
         }
         if surface == NotchSurface::Liquid {
             let liq_stops = [
-                (0.0, glow[0].with_alpha(0.36)),
-                (0.50, glow[1].with_alpha(0.28)),
+                (0.0, glow[0].with_alpha(0.38)),
+                (0.50, glow[1].with_alpha(0.26)),
                 (1.0, glow[2].with_alpha(0.34)),
             ];
             if let Ok(lb) = d2d.linear_gradient_brush((body.x, body.y), (body.right(), body.bottom()), &liq_stops) {
@@ -245,12 +246,22 @@ pub fn render_notch_frame(
         }
         if matches!(surface, NotchSurface::Frosted | NotchSurface::Liquid) {
             let sheen_stops = [
-                (0.0, WHITE.with_alpha(if surface == NotchSurface::Liquid { 0.24 } else { 0.14 })),
-                (0.36, WHITE.with_alpha(0.03)),
+                (0.0, WHITE.with_alpha(if surface == NotchSurface::Liquid { 0.28 } else { 0.18 })),
+                (0.36, WHITE.with_alpha(0.035)),
                 (1.0, WHITE.with_alpha(0.0)),
             ];
             if let Ok(sb) = d2d.linear_gradient_brush((body.x, body.y), (body.x, body.y + body.h * 0.55), &sheen_stops) {
                 d2d.ctx.FillGeometry(&body_geom, &sb, None);
+            }
+        } else if surface == NotchSurface::Light {
+            // Whisper-soft porcelain accent glow at bottom so Light theme feels alive & layered
+            let porcelain_glow = [
+                (0.0, glow[0].with_alpha(0.0)),
+                (0.65, glow[0].with_alpha(0.06)),
+                (1.0, glow[1].with_alpha(0.14)),
+            ];
+            if let Ok(pg) = d2d.linear_gradient_brush((body.x, body.y), (body.x, body.bottom()), &porcelain_glow) {
+                d2d.ctx.FillGeometry(&body_geom, &pg, None);
             }
         }
     }
@@ -283,8 +294,10 @@ pub fn render_notch_frame(
     // Crisp rim highlight:
     // - Classic: open rim along both concave ears + sides + rounded bottom (zero artificial line along Y=0!)
     // - Floating: crisp full 360° glass/luminous rim around all 4 rounded corners!
-    let rim_color = if state.active_resize.is_some() {
-        glow[0].with_alpha(0.88)
+    let rim_color = if state.active_resize.is_some() || state.active_window_drag.is_some() {
+        glow[0].with_alpha(0.92)
+    } else if state.config.is_free_floating() && !state.expanded && state.hovered_action.as_deref() == Some("ExpandNotch") {
+        glow[0].with_alpha(0.58)
     } else if is_peek {
         if is_light_surface {
             Rgba::new(0.15, 0.22, 0.35, 0.35)
@@ -293,11 +306,11 @@ pub fn render_notch_frame(
         }
     } else {
         match surface {
-            NotchSurface::Classic => WHITE.with_alpha(if is_floating { 0.18 } else { 0.11 }),
-            NotchSurface::Smoky => WHITE.with_alpha(0.18),
-            NotchSurface::Frosted => WHITE.with_alpha(0.28),
-            NotchSurface::Liquid => WHITE.with_alpha(0.36),
-            NotchSurface::Light => Rgba::new(0.08, 0.14, 0.26, 0.18),
+            NotchSurface::Classic => WHITE.with_alpha(if is_floating { 0.20 } else { 0.13 }),
+            NotchSurface::Smoky => WHITE.with_alpha(0.22),
+            NotchSurface::Frosted => WHITE.with_alpha(0.32),
+            NotchSurface::Liquid => WHITE.with_alpha(0.40),
+            NotchSurface::Light => Rgba::new(0.08, 0.14, 0.26, 0.22),
         }
     };
     let rim_w = if state.active_resize.is_some() {
@@ -500,18 +513,23 @@ fn render_capture_toast_pill(d2d: &mut D2DRenderer, state: &AppState, body: Rect
         EMERALD,
     );
 
+    let is_light = state.config.notch_surface == NotchSurface::Light;
+    let ink_hi = if is_light { DARK_INK } else { INK_PRIMARY };
+    let ink_sub = if is_light { DARK_INK.with_alpha(0.68) } else { INK_MUTED };
     let open_r = Rect::new(body.right() - 102.0, body.y + body.h * 0.5 - 13.0, 88.0, 26.0);
-    d2d.fill_round_rect(open_r, 13.0, WHITE);
-    d2d.draw_text("Mở thư mục", open_r, 10.5, 700, DARK_INK, 1, false);
+    d2d.fill_round_rect(open_r, 13.0, if is_light { DARK_INK } else { WHITE });
+    d2d.draw_text("Mở thư mục", open_r, 10.5, 700, if is_light { WHITE } else { DARK_INK }, 1, false);
     layout.push(open_r, HitAction::CaptureOpenFolder(item.file_path.clone()), CursorKind::Hand, 25);
 
     let tw = (open_r.x - icon_box.right() - 16.0).max(80.0);
-    d2d.draw_text(title, Rect::new(icon_box.right() + 10.0, body.y + 12.0, tw, 18.0), 12.0, 700, INK_PRIMARY, 0, false);
-    d2d.draw_text(fname, Rect::new(icon_box.right() + 10.0, body.y + 32.0, tw, 18.0), 10.5, 400, INK_MUTED, 0, false);
+    d2d.draw_text(title, Rect::new(icon_box.right() + 10.0, body.y + 12.0, tw, 18.0), 12.0, 700, ink_hi, 0, false);
+    d2d.draw_text(fname, Rect::new(icon_box.right() + 10.0, body.y + 32.0, tw, 18.0), 10.5, 400, ink_sub, 0, false);
 }
 
 fn render_notif_banner_pill(d2d: &mut D2DRenderer, state: &AppState, body: Rect, layout: &mut FrameLayout) {
     let Some((ref n, _)) = state.active_notif_banner else { return };
+    let is_light = state.config.notch_surface == NotchSurface::Light;
+    let ink_hi = if is_light { DARK_INK } else { INK_PRIMARY };
     layout.push(body, HitAction::NotifOpenFromBanner, CursorKind::Hand, 20);
     d2d.fill_circle(body.x + 18.0, body.y + 22.0, 4.5, n.accent);
     d2d.draw_text(&n.app_name, Rect::new(body.x + 30.0, body.y + 11.0, body.w - 46.0, 18.0), 11.5, 700, n.accent, 0, false);
@@ -522,13 +540,16 @@ fn render_notif_banner_pill(d2d: &mut D2DRenderer, state: &AppState, body: Rect,
     } else {
         format!("{} · {}", n.title, n.body)
     };
-    d2d.draw_text(&msg, Rect::new(body.x + 30.0, body.y + 31.0, body.w - 46.0, 20.0), 11.5, 500, INK_PRIMARY, 0, false);
+    d2d.draw_text(&msg, Rect::new(body.x + 30.0, body.y + 31.0, body.w - 46.0, 20.0), 11.5, 500, ink_hi, 0, false);
 }
 
 fn render_hud_pill(d2d: &mut D2DRenderer, state: &AppState, body: Rect, glow: [Rgba; 3]) {
     let Some(hud) = state.hud.as_ref() else {
         return;
     };
+    let is_light = state.config.notch_surface == NotchSurface::Light;
+    let ink_hi = if is_light { DARK_INK } else { INK_PRIMARY };
+    let track_bg = if is_light { DARK_INK.with_alpha(0.14) } else { WHITE.with_alpha(0.14) };
     let px = 16.0;
     let icon_kind = match hud.kind {
         HudKind::Volume => if hud.muted { "volume-mute" } else { "volume" },
@@ -540,7 +561,7 @@ fn render_hud_pill(d2d: &mut D2DRenderer, state: &AppState, body: Rect, glow: [R
     // Circular arc indicator around HUD icon (matching C# CompactPill HUD!)
     let ring_cx = body.x + px + 14.0;
     let ring_cy = body.y + body.h * 0.5;
-    d2d.draw_arc_ring(ring_cx, ring_cy, 13.0, hud.value, accent, WHITE.with_alpha(0.14), 2.2);
+    d2d.draw_arc_ring(ring_cx, ring_cy, 13.0, hud.value, accent, track_bg, 2.2);
     draw_icon(d2d, icon_kind, ring_cx, ring_cy, 13.0, accent);
 
     let tx = ring_cx + 22.0;
@@ -549,7 +570,7 @@ fn render_hud_pill(d2d: &mut D2DRenderer, state: &AppState, body: Rect, glow: [R
         Rect::new(tx, body.y + 10.0, body.right() - tx - 56.0, 20.0),
         12.0,
         600,
-        INK_PRIMARY,
+        ink_hi,
         0,
         false,
     );
@@ -559,7 +580,7 @@ fn render_hud_pill(d2d: &mut D2DRenderer, state: &AppState, body: Rect, glow: [R
         Rect::new(body.right() - px - 46.0, body.y + 10.0, 46.0, 20.0),
         12.0,
         700,
-        WHITE,
+        ink_hi,
         2,
         false,
     );
@@ -577,7 +598,16 @@ fn render_compact_pill(
     glow: [Rgba; 3],
     layout: &mut FrameLayout,
 ) {
-    layout.push(body, HitAction::ExpandNotch, CursorKind::Hand, 5);
+    let is_free = state.config.is_free_floating();
+    let is_dragging = state.active_window_drag.as_ref().is_some_and(|d| d.active);
+    let pill_cursor = if is_dragging {
+        CursorKind::Grabbing
+    } else if is_free {
+        CursorKind::Grab
+    } else {
+        CursorKind::Hand
+    };
+    layout.push(body, HitAction::ExpandNotch, pill_cursor, 5);
     let cy = body.y + body.h * 0.5;
     let is_light = state.config.notch_surface == NotchSurface::Light;
     let ink = if is_light { DARK_INK } else { INK_PRIMARY };
@@ -585,6 +615,7 @@ fn render_compact_pill(
     let ink_soft = if is_light { DARK_INK.with_alpha(0.62) } else { INK_MUTED };
     let bat_pct = if state.stats.has_battery { state.stats.battery_percent } else { 100 };
     let bat_col = if bat_pct <= 20 { ROSE } else { EMERALD };
+    let drag_pad = if is_free { 14.0 } else { 0.0 };
 
     if state.media.has_session && state.media.is_playing {
         // Exact v2.5 CompactPill + Nusa 1.1 Dynamic Lyric Pill:
@@ -605,7 +636,7 @@ fn render_compact_pill(
 
         let eq_w = 24.0;
         let title_x = art.right() + 10.0;
-        let title_w = (body.right() - 14.0 - eq_w - 8.0 - title_x).max(40.0);
+        let title_w = (body.right() - 14.0 - drag_pad - eq_w - 8.0 - title_x).max(40.0);
         // Auto-show live KARAOKE-SWEEPING synced lyrics right in the Compact Pill (60fps!)
         let adj_pos = (state.media.position_secs + state.lyric_offset_secs).max(0.0);
         let text_r = Rect::new(title_x, body.y + 2.0, title_w, body.h - 4.0);
@@ -636,7 +667,7 @@ fn render_compact_pill(
         }
 
         // Clean 5-bar album/glow equalizer on right
-        let eq_x = body.right() - 12.0 - eq_w;
+        let eq_x = body.right() - 12.0 - drag_pad - eq_w;
         for i in 0..5 {
             let phase = state.eq_phase * 5.4 + (i as f32) * 1.15;
             let h_bar = 3.2 + ((phase.sin() * 0.5 + 0.5) * 9.8);
@@ -656,7 +687,17 @@ fn render_compact_pill(
             d2d.fill_round_rect(Rect::new(body.x + 18.0, py, (pw * frac).max(4.0), 1.6), 0.8, accent.with_alpha(0.92));
         }
     } else {
-        d2d.draw_arc_ring(body.x + 20.0, cy, 6.2, bat_pct as f32 / 100.0, bat_col, bat_col.with_alpha(0.24), 2.2);
+        let bat_cx = body.x + 20.0;
+        let bat_ring_col = if state.stats.is_charging && bat_pct <= 20 { AMBER } else { bat_col };
+        d2d.draw_arc_ring(bat_cx, cy, 7.4, bat_pct as f32 / 100.0, bat_ring_col, bat_ring_col.with_alpha(0.24), 1.9);
+        draw_icon(
+            d2d,
+            "bolt",
+            bat_cx,
+            cy,
+            7.2,
+            if state.stats.is_charging { AMBER } else { bat_col },
+        );
 
         let mascot_x = if state.config.show_clock_in_pill {
             body.x + 50.0
@@ -681,24 +722,44 @@ fn render_compact_pill(
         if state.config.show_clock_in_pill {
             let (date, time) = fmt_vietnamese_date();
             let text_x = mascot_x + 22.0;
-            let avail_w = (body.right() - 14.0 - text_x).max(40.0);
+            let time_right = body.right() - 14.0 - drag_pad;
+            let avail_w = (time_right - text_x).max(40.0);
             if body.w >= 230.0 {
                 d2d.draw_text(&date, Rect::new(text_x, body.y + 2.0, avail_w - 44.0, body.h - 4.0), 11.0, 400, ink_soft, 0, false);
             }
-            d2d.draw_text(&time, Rect::new(body.right() - 56.0, body.y + 2.0, 42.0, body.h - 4.0), 12.0, 700, ink, 2, false);
+            d2d.draw_text(&time, Rect::new(time_right - 42.0, body.y + 2.0, 42.0, body.h - 4.0), 12.0, 700, ink, 2, false);
         } else if state.audio.mic_muted {
-            d2d.fill_circle(body.right() - 16.0, cy, 3.5, ROSE);
+            d2d.fill_circle(body.right() - 16.0 - drag_pad, cy, 3.5, ROSE);
         }
     }
 
-    // Freestyle Stage-2 dwell progress hairline: smoothly fills from center over 240ms while hovering strictly inside the pill
-    if let Some(since) = state.peek_hover_since {
-        let p = (Instant::now().duration_since(since).as_secs_f32() / 0.24).clamp(0.0, 1.0);
-        if p > 0.04 {
-            let max_w = (body.w - 32.0).max(20.0);
-            let pw = max_w * p;
-            let px = body.x + (body.w - pw) * 0.5;
-            d2d.fill_round_rect(Rect::new(px, body.bottom() - 2.2, pw, 1.6), 0.8, glow[0].with_alpha(0.92));
+    // Subtle crisp 6-dot drag grip inside Free-floating pill so users immediately see it's movable!
+    if is_free {
+        let hovered_pill = state.hovered_action.as_deref() == Some("ExpandNotch");
+        let dot_col = if is_dragging {
+            glow[0]
+        } else if hovered_pill {
+            glow[0].with_alpha(0.92)
+        } else {
+            ink_hi.with_alpha(0.38)
+        };
+        let gx = body.right() - 13.0;
+        for row in [-4.5f32, 0.0, 4.5] {
+            d2d.fill_circle(gx - 2.6, cy + row, 1.15, dot_col);
+            d2d.fill_circle(gx + 1.8, cy + row, 1.15, dot_col);
+        }
+    }
+
+    // Freestyle Stage-2 dwell progress hairline (hidden in Free-floating mode since click expands & hover stays draggable!)
+    if !is_free {
+        if let Some(since) = state.peek_hover_since {
+            let p = (Instant::now().duration_since(since).as_secs_f32() / 0.24).clamp(0.0, 1.0);
+            if p > 0.04 {
+                let max_w = (body.w - 32.0).max(20.0);
+                let pw = max_w * p;
+                let px = body.x + (body.w - pw) * 0.5;
+                d2d.fill_round_rect(Rect::new(px, body.bottom() - 2.2, pw, 1.6), 0.8, glow[0].with_alpha(0.92));
+            }
         }
     }
 }
@@ -711,14 +772,15 @@ fn render_expanded_notch(
     glow: [Rgba; 3],
     layout: &mut FrameLayout,
 ) {
-    let narrow = body.w <= 485.0;
-    let short = body.h <= 228.0;
-    let nav_px = if narrow { 12.0 } else if body.w >= 635.0 { 22.0 } else { 18.0 };
-    let nav_h = if short { 32.0 } else { 36.0 };
-    let tab_h = if short { 24.0 } else { 27.0 };
-    let tab_px = if narrow { 8.0 } else if body.w >= 635.0 { 13.0 } else { 11.0 };
-    let tab_gap = if narrow { 4.0 } else if body.w >= 635.0 { 8.0 } else { 6.0 };
-    let tab_fs = if narrow { 10.5 } else { 11.5 };
+    let narrow = body.w <= 495.0;
+    let ultra_narrow = body.w <= 456.0;
+    let short = body.h <= 252.0;
+    let nav_px = if ultra_narrow { 10.0 } else if narrow { 14.0 } else if body.w >= 635.0 { 22.0 } else { 18.0 };
+    let nav_h = if short { 31.0 } else { 36.0 };
+    let tab_h = if short { 23.0 } else { 28.0 };
+    let tab_px = if ultra_narrow { 6.5 } else if narrow { 9.0 } else if body.w >= 635.0 { 13.0 } else { 11.0 };
+    let tab_gap = if ultra_narrow { 3.0 } else if narrow { 5.0 } else if body.w >= 635.0 { 8.0 } else { 6.0 };
+    let tab_fs = if ultra_narrow { 10.0 } else if narrow { 10.8 } else { 11.5 };
 
     // =========================================================================
     // ROW 1: Status Bar (Battery ring, Mẻ mascot, Date+Time, DND/Mic/Pin/Cài đặt)
@@ -735,8 +797,17 @@ fn render_expanded_notch(
     let bat_col = if bat_pct <= 20 { ROSE } else { EMERALD };
     let mut left_x = body.x + nav_px;
 
-    d2d.draw_arc_ring(left_x + 7.0, row1_cy, 6.2, bat_pct as f32 / 100.0, bat_col, bat_col.with_alpha(0.24), 2.2);
-    left_x += 22.0;
+    let bat_ring_col = if state.stats.is_charging && bat_pct <= 20 { AMBER } else { bat_col };
+    d2d.draw_arc_ring(left_x + 7.5, row1_cy, 7.4, bat_pct as f32 / 100.0, bat_ring_col, bat_ring_col.with_alpha(0.24), 1.9);
+    draw_icon(
+        d2d,
+        "bolt",
+        left_x + 7.5,
+        row1_cy,
+        7.2,
+        if state.stats.is_charging { AMBER } else { bat_col },
+    );
+    left_x += 23.0;
 
     draw_me_mascot(
         d2d,
@@ -802,6 +873,22 @@ fn render_expanded_notch(
         draw_icon(d2d, icon, br.x + 13.0, row1_cy, 12.0, if is_on { accent } else { hdr_ink.with_alpha(0.76) });
         layout.push(br, action, CursorKind::Hand, 20);
         rx -= 6.0;
+    }
+
+    // Free-floating mode: let users grab & drag ANY open area of Row 1 header.
+    // Dragging >= 4px automatically collapses back into the compact pill & moves freely!
+    if state.config.is_free_floating() {
+        let header_drag_rect = Rect::new(body.x, body.y, body.w, nav_h + 2.0);
+        layout.push(
+            header_drag_rect,
+            HitAction::HeaderDrag,
+            if state.active_window_drag.is_some() {
+                CursorKind::Grabbing
+            } else {
+                CursorKind::Grab
+            },
+            15,
+        );
     }
 
     // =========================================================================
@@ -893,12 +980,55 @@ fn render_expanded_notch(
         d2d.push_clip(strip_rect);
     }
 
-    let mut tx = if is_overflowing {
+    let tx_origin = if is_overflowing {
         body.x + nav_px - state.nav_scroll_x
     } else {
         body.x + ((body.w - total_tabs_w) * 0.5).round()
     };
 
+    // Compute active tab relative target geometry for the gliding magnetic pill!
+    let mut rel_scan = 0.0f32;
+    let mut active_rel_x = 0.0f32;
+    let mut active_w = tab_widths.first().copied().unwrap_or(68.0);
+    for (tab, &tw_btn) in tabs.iter().zip(tab_widths.iter()) {
+        if state.active_tab == tab.id {
+            active_rel_x = rel_scan;
+            active_w = tw_btn;
+            break;
+        }
+        rel_scan += tw_btn + tab_gap;
+    }
+    state.nav_pill_target_x = active_rel_x;
+    state.nav_pill_target_w = active_w;
+    if !state.nav_pill_init {
+        state.nav_pill_x = active_rel_x;
+        state.nav_pill_w = active_w;
+        state.nav_pill_init = true;
+    }
+
+    // Draw ONE shared gliding active pill BEHIND all tab labels (60-120fps magnetic motion!)
+    let glide_r = Rect::new(tx_origin + state.nav_pill_x, row2_y, state.nav_pill_w, tab_h);
+    d2d.fill_round_rect(
+        glide_r,
+        10.0,
+        if is_light { DARK_INK.with_alpha(0.11) } else { WHITE.with_alpha(0.14) },
+    );
+    d2d.stroke_round_rect(
+        glide_r,
+        10.0,
+        if is_light { DARK_INK.with_alpha(0.22) } else { WHITE.with_alpha(0.24) },
+        1.0,
+    );
+    // Crisp glowing accent underline micro-indicator riding smoothly with the pill
+    let u_w = (glide_r.w - 22.0).max(16.0);
+    let u_x = glide_r.x + (glide_r.w - u_w) * 0.5;
+    d2d.fill_round_rect(
+        Rect::new(u_x, glide_r.bottom() - 2.2, u_w, 1.8),
+        0.9,
+        glow[0].with_alpha(if is_light { 0.72 } else { 0.85 }),
+    );
+
+    let mut tx = tx_origin;
     let strip_dragging = state.nav_strip_drag.as_ref().is_some_and(|d| d.active);
     for (tab, &tw_btn) in tabs.iter().zip(tab_widths.iter()) {
         let br = Rect::new(tx, row2_y, tw_btn, tab_h);
@@ -906,10 +1036,7 @@ fn render_expanded_notch(
             let active = state.active_tab == tab.id;
             let tkey = format!("SelectTab({:?})", tab.id);
             let is_hov = !strip_dragging && state.nav_bar_drag.is_none() && hovered == Some(tkey.as_str());
-            if active {
-                d2d.fill_round_rect(br, 10.0, if is_light { DARK_INK.with_alpha(0.11) } else { WHITE.with_alpha(0.14) });
-                d2d.stroke_round_rect(br, 10.0, if is_light { DARK_INK.with_alpha(0.22) } else { WHITE.with_alpha(0.24) }, 1.0);
-            } else if is_hov {
+            if !active && is_hov {
                 d2d.fill_round_rect(br, 10.0, if is_light { DARK_INK.with_alpha(0.06) } else { WHITE.with_alpha(0.075) });
             }
             let fg = if active || is_hov { hdr_ink } else { hdr_ink.with_alpha(0.62) };
@@ -1006,14 +1133,37 @@ fn render_expanded_notch(
     // =========================================================================
     let page_pad_x = if narrow { 12.0 } else if body.w >= 635.0 { 22.0 } else { 18.0 };
     let page_pad_y = if short { 8.0 } else { 10.0 };
+    // Smooth 60-120fps cubic ease-out horizontal slide & opacity fade when switching tabs!
+    let t_raw = state.page_trans_t.clamp(0.0, 1.0);
+    let t_ease = 1.0 - (1.0 - t_raw).powi(3);
+    let slide_dx = (1.0 - t_ease) * 14.0 * state.page_trans_dir;
     let content = Rect::new(
-        body.x + page_pad_x,
+        body.x + page_pad_x + slide_dx,
         header_bottom + page_pad_y,
         (body.w - page_pad_x * 2.0).max(100.0),
         (body.bottom() - header_bottom - page_pad_y - 12.0).max(60.0),
     );
 
-    d2d.push_clip(Rect::new(body.x, header_bottom + 1.0, body.w, (body.bottom() - header_bottom - 1.0).max(1.0)));
+    let clip_rect = Rect::new(body.x, header_bottom + 1.0, body.w, (body.bottom() - header_bottom - 1.0).max(1.0));
+    d2d.push_clip(clip_rect);
+    let mut page_layer_pushed = false;
+    let mut page_layer_params: Option<D2D1_LAYER_PARAMETERS1> = None;
+    if t_raw < 0.99 {
+        unsafe {
+            let params = D2D1_LAYER_PARAMETERS1 {
+                contentBounds: crate::render::d2d::to_rect(clip_rect),
+                geometricMask: std::mem::ManuallyDrop::new(None::<ID2D1Geometry>),
+                maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+                maskTransform: Matrix3x2::identity(),
+                opacity: (0.18 + 0.82 * t_ease).clamp(0.0, 1.0),
+                opacityBrush: std::mem::ManuallyDrop::new(None::<ID2D1Brush>),
+                layerOptions: D2D1_LAYER_OPTIONS1_NONE,
+            };
+            d2d.ctx.PushLayer(&params, None);
+            page_layer_params = Some(params);
+            page_layer_pushed = true;
+        }
+    }
     if is_light && state.active_tab != "music" {
         let stage = Rect::new(
             body.x + 8.0,
@@ -1022,6 +1172,15 @@ fn render_expanded_notch(
             (body.bottom() - header_bottom - 13.0).max(60.0),
         );
         d2d.fill_round_rect(stage, 16.0, Rgba::new(0.055, 0.075, 0.125, 0.94));
+        d2d.stroke_round_rect(stage, 16.0, DARK_INK.with_alpha(0.18), 1.0);
+        d2d.draw_line(
+            stage.x + 16.0,
+            stage.y + 0.8,
+            stage.right() - 16.0,
+            stage.y + 0.8,
+            WHITE.with_alpha(0.10),
+            0.9,
+        );
     }
     match state.active_tab.as_str() {
         "music" => render_music_page(d2d, state, content, glow, layout),
@@ -1038,6 +1197,15 @@ fn render_expanded_notch(
         "agents" => render_agents_page(d2d, state, content, glow, layout),
         "utilities" => render_utilities_page(d2d, state, content, glow, layout),
         _ => render_music_page(d2d, state, content, glow, layout),
+    }
+    if page_layer_pushed {
+        unsafe {
+            d2d.ctx.PopLayer();
+            if let Some(mut p) = page_layer_params {
+                std::mem::ManuallyDrop::drop(&mut p.geometricMask);
+                std::mem::ManuallyDrop::drop(&mut p.opacityBrush);
+            }
+        }
     }
     d2d.pop_clip();
 }
@@ -1302,15 +1470,14 @@ fn render_music_page(
             }
         }
 
-        // 1. TRACK INFO ROW (Exact v2.5 `showcase-notch-music.png` proportions!)
-        let tight_h = left_area.h < 126.0;
-        let art_sz = if tight_h {
-            44.0
-        } else if split_lyrics {
-            52.0
-        } else {
-            56.0
-        };
+        // 1. TRACK INFO ROW — guaranteed non-overlapping vertical layout at EVERY height!
+        let bot_cy = left_area.bottom() - if left_area.h < 112.0 { 16.0 } else { 19.0 };
+        let ctrl_r_top = bot_cy - if split_lyrics { 15.0 } else { 17.0 };
+        let seek_y = ctrl_r_top - 24.0;
+        let max_art = if split_lyrics { 52.0 } else { 56.0 };
+        let avail_art = (seek_y - left_area.y - 8.0).max(32.0);
+        let art_sz = avail_art.min(max_art);
+        let tight_h = art_sz < 46.0;
         let art_rect = Rect::new(left_area.x, left_area.y + 1.0, art_sz, art_sz);
 
         if let Some(bmp) = album_bmp {
@@ -1389,12 +1556,12 @@ fn render_music_page(
             );
         }
 
-        let title_y = art_rect.y + if tight_h { 13.0 } else { 17.0 };
-        let artist_y = art_rect.y + if tight_h { 29.0 } else { 37.0 };
+        let title_y = art_rect.y + (art_sz * 0.27).round();
+        let artist_y = art_rect.y + (art_sz * 0.65).round();
         d2d.draw_text(
             &state.media.title,
-            Rect::new(info_x, title_y, info_w, 19.0),
-            if split_lyrics { 13.0 } else if tight_h { 13.5 } else { 14.2 },
+            Rect::new(info_x, title_y, info_w, 18.0),
+            if split_lyrics { 12.8 } else if tight_h { 12.5 } else { 14.0 },
             700,
             ink_hi,
             0,
@@ -1409,16 +1576,16 @@ fn render_music_page(
         };
         d2d.draw_text(
             &artist_txt,
-            Rect::new(info_x, artist_y, info_w, 15.0),
-            if split_lyrics { 10.6 } else if tight_h { 11.0 } else { 11.4 },
+            Rect::new(info_x, artist_y, info_w, 14.0),
+            if split_lyrics { 10.4 } else if tight_h { 10.2 } else { 11.2 },
             400,
             ink_sub,
             0,
             false,
         );
 
-        // 2. FULL-WIDTH CLEAN WHITE SEEK BAR + TABULAR TIMESTAMPS UNDERNEATH (Exact v2.5 showcase!)
-        let seek_y = (art_rect.bottom() + if tight_h { 10.0 } else { 13.0 }).min(left_area.bottom() - 48.0);
+        // 2. FULL-WIDTH CLEAN WHITE SEEK BAR + TABULAR TIMESTAMPS UNDERNEATH
+        // Always strictly anchored between art_rect.bottom() and ctrl_r_top (ZERO overlap!)
         let bar_r = Rect::new(left_area.x, seek_y, left_area.w, 4.0);
         d2d.fill_round_rect(bar_r, 2.0, ink_hi.with_alpha(0.18));
         if frac > 0.004 {
@@ -1430,7 +1597,7 @@ fn render_music_page(
             d2d.fill_circle(bar_r.x + bar_r.w * frac, bar_r.y + 2.0, 5.2, ink_hi);
         }
         layout.push(
-            Rect::new(left_area.x, seek_y - 8.0, left_area.w, 20.0),
+            Rect::new(left_area.x, seek_y - 8.0, left_area.w, 18.0),
             HitAction::Slider {
                 kind: SliderKind::MediaSeek,
                 track_left: left_area.x,
@@ -1441,25 +1608,24 @@ fn render_music_page(
         );
         d2d.draw_text(
             &fmt_time_mmss(state.media.position_secs),
-            Rect::new(left_area.x, seek_y + 8.0, 46.0, 14.0),
-            10.0,
+            Rect::new(left_area.x, seek_y + 6.0, 46.0, 13.0),
+            9.8,
             500,
-            ink_hi.with_alpha(0.55),
+            ink_hi.with_alpha(0.58),
             0,
             false,
         );
         d2d.draw_text(
             &if state.media.duration_secs > 0.0 { format!("-{}", fmt_time_mmss(rem)) } else { "--:--".into() },
-            Rect::new(left_area.right() - 50.0, seek_y + 8.0, 50.0, 14.0),
-            10.0,
+            Rect::new(left_area.right() - 50.0, seek_y + 6.0, 50.0, 13.0),
+            9.8,
             500,
-            ink_hi.with_alpha(0.55),
+            ink_hi.with_alpha(0.58),
             2,
             false,
         );
 
         // 3. CLEAN BALANCED BOTTOM CONTROLS ROW (Exact v2.5 `showcase-notch-music.png`!)
-        let bot_cy = left_area.bottom() - 17.0;
         let has_lyrics = !state.lyrics.lines.is_empty();
 
         if split_lyrics {
@@ -1969,22 +2135,23 @@ fn render_widgets_page(
 
     let bar_x = s_r.x + 46.0;
     let bar_w = (s_r.w - 92.0).max(32.0);
-    let cpu_y = s_r.y + if compact_h { 29.0 } else { 36.0 };
+    let cpu_y = s_r.y + if compact_h { 27.0 } else { 32.0 };
     d2d.draw_text("CPU", Rect::new(s_r.x + 12.0, cpu_y - 2.0, 32.0, 15.0), 10.0, 500, INK_MUTED, 0, false);
     d2d.fill_round_rect(Rect::new(bar_x, cpu_y + 3.0, bar_w, 5.5), 2.75, WHITE.with_alpha(0.14));
     d2d.fill_round_rect(Rect::new(bar_x, cpu_y + 3.0, (bar_w * state.stats.cpu_percent as f32 / 100.0).max(4.0), 5.5), 2.75, EMERALD);
     d2d.draw_text(&format!("{}%", state.stats.cpu_percent), Rect::new(s_r.right() - 42.0, cpu_y - 2.0, 30.0, 15.0), 10.5, 700, WHITE, 2, false);
 
-    let ram_y = cpu_y + if compact_h { 18.0 } else { 22.0 };
+    let ram_y = cpu_y + if compact_h { 17.0 } else { 20.0 };
     d2d.draw_text("RAM", Rect::new(s_r.x + 12.0, ram_y - 2.0, 32.0, 15.0), 10.0, 500, INK_MUTED, 0, false);
     d2d.fill_round_rect(Rect::new(bar_x, ram_y + 3.0, bar_w, 5.5), 2.75, WHITE.with_alpha(0.14));
     d2d.fill_round_rect(Rect::new(bar_x, ram_y + 3.0, (bar_w * state.stats.ram_percent as f32 / 100.0).max(4.0), 5.5), 2.75, SKY);
     d2d.draw_text(&format!("{}%", state.stats.ram_percent), Rect::new(s_r.right() - 42.0, ram_y - 2.0, 30.0, 15.0), 10.5, 700, WHITE, 2, false);
 
-    if !compact_h {
+    let ram_sub_y = s_r.bottom() - 18.0;
+    if ram_sub_y >= ram_y + 15.0 {
         d2d.draw_text(
             &format!("{:.1} / {:.0} GB đã dùng", state.stats.ram_used_gb, state.stats.ram_total_gb),
-            Rect::new(s_r.x + 12.0, s_r.bottom() - 20.0, s_r.w - 24.0, 14.0),
+            Rect::new(s_r.x + 12.0, ram_sub_y, s_r.w - 24.0, 14.0),
             9.5,
             400,
             INK_MUTED,

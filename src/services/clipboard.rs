@@ -8,6 +8,7 @@ use windows::Win32::System::DataExchange::{
 use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
 
 const CF_UNICODETEXT: u32 = 13;
+const CF_DIB: u32 = 8;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ShelfFileItem {
@@ -79,6 +80,51 @@ pub fn write_clipboard_text(hwnd: HWND, text: &str) -> bool {
                 std::ptr::copy_nonoverlapping(wide.as_ptr(), dst, wide.len());
                 let _ = GlobalUnlock(hmem);
                 SetClipboardData(CF_UNICODETEXT, HANDLE(hmem.0)).is_ok()
+            } else {
+                false
+            }
+        } else {
+            false
+        };
+        let _ = CloseClipboard();
+        ok
+    }
+}
+
+pub fn write_clipboard_bgra(hwnd: HWND, w: u32, h: u32, top_down_bgra: &[u8]) -> bool {
+    let expected = (w as usize) * (h as usize) * 4;
+    if w == 0 || h == 0 || top_down_bgra.len() < expected {
+        return false;
+    }
+    unsafe {
+        if OpenClipboard(hwnd).is_err() {
+            return false;
+        }
+        let _ = EmptyClipboard();
+        let hdr_sz = std::mem::size_of::<windows::Win32::Graphics::Gdi::BITMAPINFOHEADER>();
+        let total = hdr_sz + expected;
+        let ok = if let Ok(hmem) = GlobalAlloc(GMEM_MOVEABLE, total) {
+            let dst = GlobalLock(hmem) as *mut u8;
+            if !dst.is_null() {
+                let bih = windows::Win32::Graphics::Gdi::BITMAPINFOHEADER {
+                    biSize: hdr_sz as u32,
+                    biWidth: w as i32,
+                    biHeight: h as i32, // bottom-up DIB for maximum app compatibility (Discord/Zalo/Chrome/Word)
+                    biPlanes: 1,
+                    biBitCount: 32,
+                    biCompression: windows::Win32::Graphics::Gdi::BI_RGB.0,
+                    biSizeImage: expected as u32,
+                    ..Default::default()
+                };
+                std::ptr::copy_nonoverlapping(&bih as *const _ as *const u8, dst, hdr_sz);
+                let stride = (w as usize) * 4;
+                let pix_dst = dst.add(hdr_sz);
+                for y in 0..(h as usize) {
+                    let src_row = top_down_bgra.as_ptr().add((h as usize - 1 - y) * stride);
+                    std::ptr::copy_nonoverlapping(src_row, pix_dst.add(y * stride), stride);
+                }
+                let _ = GlobalUnlock(hmem);
+                SetClipboardData(CF_DIB, HANDLE(hmem.0)).is_ok()
             } else {
                 false
             }

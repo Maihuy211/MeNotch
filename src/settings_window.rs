@@ -1,7 +1,7 @@
 use crate::config::{
-    AppBackground, AppConfig, CustomWebSource, MascotAccessory, MascotEyeStyle, MascotMode,
-    MascotSilhouette, NotchAnchor, NotchSize, NotchStyle, NotchSurface, Rgba, COLOR_PRESETS,
-    CORE_TAB_IDS,
+    AppBackground, AppConfig, AppLanguage, CustomWebSource, MascotAccessory, MascotEyeStyle,
+    MascotMode, MascotSilhouette, NotchAnchor, NotchSize, NotchStyle, NotchSurface, Rgba,
+    COLOR_PRESETS, CORE_TAB_IDS,
 };
 use crate::render::d2d::D2DRenderer;
 use crate::render::icons::{draw_icon, tab_icon_name};
@@ -13,25 +13,25 @@ use crate::services::clipboard::read_clipboard_text;
 use crate::services::sound::{set_ambient_sound, AmbientSoundKind};
 use crate::state::{AppState, InputFieldId, ALL_TABS};
 use crate::win32::{
-    apply_window_app_icon, load_app_icon, open_external_url, pick_image_file_dialog,
-    set_dwm_dark_titlebar, set_night_light_warm, set_startup_enabled,
+    apply_window_app_icon, load_app_icon, open_external_url, pick_audio_file_dialog,
+    pick_image_file_dialog, set_dwm_dark_titlebar, set_night_light_warm, set_startup_enabled,
 };
-use windows::core::w;
+use windows::core::{w, HSTRING};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     GetMonitorInfoW, MonitorFromPoint, MONITORINFO, MONITOR_DEFAULTTOPRIMARY,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::{AdjustWindowRectExForDpi, GetDpiForWindow};
-use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, VK_CONTROL};
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, ReleaseCapture, SetCapture, VK_CONTROL};
 use windows::Win32::UI::WindowsAndMessaging::{
     BringWindowToTop, CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect,
     GetWindowLongPtrW, LoadCursorW, PostMessageW, RegisterClassW, SetCursor, SetForegroundWindow,
-    SetWindowLongPtrW, SetWindowPos, ShowWindow, GWLP_USERDATA, HWND_NOTOPMOST, HWND_TOPMOST,
-    IDC_ARROW, IDC_HAND, IDC_IBEAM, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW,
-    SW_RESTORE, SW_SHOW, WM_CHAR, WM_CLOSE, WM_DESTROY, WM_KEYDOWN, WM_LBUTTONDOWN, WM_MOUSEMOVE,
-    WM_MOUSEWHEEL, WM_PAINT, WM_SETCURSOR, WNDCLASSW, WS_CAPTION, WS_EX_NOREDIRECTIONBITMAP,
-    WS_MINIMIZEBOX, WS_OVERLAPPED, WS_SYSMENU,
+    SetWindowLongPtrW, SetWindowPos, SetWindowTextW, ShowWindow, GWLP_USERDATA, HWND_NOTOPMOST,
+    HWND_TOPMOST, IDC_ARROW, IDC_HAND, IDC_IBEAM, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
+    SWP_SHOWWINDOW, SW_RESTORE, SW_SHOW, WM_CHAR, WM_CLOSE, WM_DESTROY, WM_KEYDOWN,
+    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT, WM_SETCURSOR, WNDCLASSW,
+    WS_CAPTION, WS_EX_NOREDIRECTIONBITMAP, WS_MINIMIZEBOX, WS_OVERLAPPED, WS_SYSMENU,
 };
 
 pub const SETTINGS_W: u32 = 980;
@@ -76,6 +76,7 @@ impl SettingsSection {
 pub enum SettingsAction {
     SelectSection(SettingsSection),
     ToggleLightTheme(bool),
+    SetLanguage(AppLanguage),
     SetNotchStyle(NotchStyle),
     SetNotchSurface(NotchSurface),
     SetNotchAnchor(NotchAnchor),
@@ -89,9 +90,11 @@ pub enum SettingsAction {
     ResetSize,
     SelectColor(String),
     AdjustGlow(i8),
+    SetGlowPercent(u8),
     SetAppBackground(AppBackground),
     PickCustomWallpaper,
     AdjustBackgroundOpacity(i8),
+    SetBackgroundOpacityPercent(u8),
     ApplyMascotPreset(u8),
     SetMascotSilhouette(MascotSilhouette),
     SetMascotEye(MascotEyeStyle),
@@ -111,6 +114,7 @@ pub enum SettingsAction {
     AddCustomWeb,
     DeleteCustomWeb(String),
     SetAmbientSound(u8),
+    PickCustomAmbientSound,
     SelectAiModel(String),
     FocusTextField(InputFieldId),
     TextPaste(InputFieldId, String),
@@ -126,6 +130,7 @@ pub enum SettingsAction {
     SetCaptureFps(u32),
     TriggerScreenshot,
     TriggerRecord,
+    OpenStudioTab(u8),
     OpenPicturesDir,
     OpenVideosDir,
     ToggleAutoPeek,
@@ -135,6 +140,7 @@ pub enum SettingsAction {
     ToggleNightLight,
     ToggleStartup,
     OpenUrl(String),
+    SideScrollbar,
     ExitApp,
 }
 
@@ -165,8 +171,20 @@ pub struct SettingsWindow {
     pub mouse_x: f32,
     pub mouse_y: f32,
     pub hovered_hit_idx: Option<usize>,
+    pub active_slider_drag: Option<(u8, f32, f32)>,
+    pub side_bar_drag: Option<(f32, f32, f32, f32)>, // (grab_offset_y, thumb_h, track_y, track_h)
     pub last_hover_render_t: std::time::Instant,
     pub dirty: bool,
+    // Smooth 60-120fps Settings motion state (matching Notch NavBar gliding pill & slide/fade!)
+    pub nav_pill_y: f32,
+    pub nav_pill_target_y: f32,
+    pub nav_pill_init: bool,
+    pub page_trans_t: f32,
+    pub page_trans_dir: f32,
+    pub theme_pill_x: f32,
+    pub theme_pill_init: bool,
+    pub lang_pill_x: f32,
+    pub lang_pill_init: bool,
 }
 
 struct Palette {
@@ -190,36 +208,36 @@ fn theme_palette(light: bool) -> Palette {
     if light {
         Palette {
             light: true,
-            bg: Rgba::from_hex("#f5f7fc").unwrap(),
-            sidebar: Rgba::from_hex("#ebf0f8").unwrap(),
+            bg: Rgba::from_hex("#eaeff8").unwrap(),
+            sidebar: Rgba::from_hex("#e0e7f3").unwrap(),
             card: Rgba::from_hex("#ffffff").unwrap(),
-            card_hover: Rgba::from_hex("#f8fafc").unwrap(),
-            card_border: Rgba::new(0.06, 0.09, 0.16, 0.11),
-            specular: Rgba::new(1.0, 1.0, 1.0, 0.90),
-            ink: Rgba::from_hex("#0f172a").unwrap(),
-            muted: Rgba::from_hex("#475569").unwrap(),
-            pill_bg: Rgba::new(0.06, 0.09, 0.16, 0.06),
-            pill_hover: Rgba::new(0.06, 0.09, 0.16, 0.11),
-            divider: Rgba::new(0.06, 0.09, 0.16, 0.10),
+            card_hover: Rgba::from_hex("#f8faff").unwrap(),
+            card_border: Rgba::new(0.06, 0.09, 0.18, 0.14),
+            specular: Rgba::new(1.0, 1.0, 1.0, 0.95),
+            ink: Rgba::from_hex("#0b1220").unwrap(),
+            muted: Rgba::from_hex("#334155").unwrap(),
+            pill_bg: Rgba::new(0.06, 0.09, 0.18, 0.075),
+            pill_hover: Rgba::new(0.06, 0.09, 0.18, 0.135),
+            divider: Rgba::new(0.06, 0.09, 0.18, 0.13),
             white: Rgba::new(1.0, 1.0, 1.0, 1.0),
-            dark_ink: Rgba::from_hex("#0f172a").unwrap(),
+            dark_ink: Rgba::from_hex("#0b1220").unwrap(),
         }
     } else {
         Palette {
             light: false,
-            bg: Rgba::from_hex("#090c14").unwrap(),
-            sidebar: Rgba::from_hex("#06080f").unwrap(),
-            card: Rgba::new(1.0, 1.0, 1.0, 0.046),
-            card_hover: Rgba::new(1.0, 1.0, 1.0, 0.078),
-            card_border: Rgba::new(1.0, 1.0, 1.0, 0.095),
-            specular: Rgba::new(1.0, 1.0, 1.0, 0.12),
-            ink: Rgba::from_hex("#f5f7fb").unwrap(),
-            muted: Rgba::from_hex("#94a3b8").unwrap(),
-            pill_bg: Rgba::new(1.0, 1.0, 1.0, 0.072),
-            pill_hover: Rgba::new(1.0, 1.0, 1.0, 0.125),
-            divider: Rgba::new(1.0, 1.0, 1.0, 0.085),
+            bg: Rgba::from_hex("#070a12").unwrap(),
+            sidebar: Rgba::from_hex("#04060c").unwrap(),
+            card: Rgba::new(1.0, 1.0, 1.0, 0.058),
+            card_hover: Rgba::new(1.0, 1.0, 1.0, 0.095),
+            card_border: Rgba::new(1.0, 1.0, 1.0, 0.118),
+            specular: Rgba::new(1.0, 1.0, 1.0, 0.16),
+            ink: Rgba::from_hex("#f8fafc").unwrap(),
+            muted: Rgba::from_hex("#a8b3c7").unwrap(),
+            pill_bg: Rgba::new(1.0, 1.0, 1.0, 0.082),
+            pill_hover: Rgba::new(1.0, 1.0, 1.0, 0.145),
+            divider: Rgba::new(1.0, 1.0, 1.0, 0.10),
             white: Rgba::new(1.0, 1.0, 1.0, 1.0),
-            dark_ink: Rgba::from_hex("#0a0e18").unwrap(),
+            dark_ink: Rgba::from_hex("#070a12").unwrap(),
         }
     }
 }
@@ -254,6 +272,7 @@ impl SettingsWindow {
     pub fn open(
         initial_section: SettingsSection,
         light_theme: bool,
+        language: AppLanguage,
         main_hwnd: HWND,
         wake_msg: u32,
     ) -> windows::core::Result<Box<Self>> {
@@ -272,10 +291,13 @@ impl SettingsWindow {
 
             let style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
             let ex_style = WS_EX_NOREDIRECTIONBITMAP;
+            let title_h = HSTRING::from(
+                crate::i18n::translate(language, "MeNotch — Trung tâm Cài đặt").as_ref(),
+            );
             let hwnd = CreateWindowExW(
                 ex_style,
                 cls,
-                w!("MeNotch — Trung tâm Cài đặt"),
+                &title_h,
                 style,
                 100,
                 80,
@@ -349,8 +371,19 @@ impl SettingsWindow {
                 mouse_x: actual_logical_w * 0.5,
                 mouse_y: actual_logical_h * 0.35,
                 hovered_hit_idx: None,
+                active_slider_drag: None,
+                side_bar_drag: None,
                 last_hover_render_t: std::time::Instant::now(),
                 dirty: true,
+                nav_pill_y: 0.0,
+                nav_pill_target_y: 0.0,
+                nav_pill_init: false,
+                page_trans_t: 1.0,
+                page_trans_dir: 1.0,
+                theme_pill_x: 0.0,
+                theme_pill_init: false,
+                lang_pill_x: 0.0,
+                lang_pill_init: false,
             });
 
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, &mut *win as *mut SettingsWindow as isize);
@@ -429,13 +462,68 @@ impl SettingsWindow {
                 mouse_x: SETTINGS_W as f32 * 0.58,
                 mouse_y: 165.0,
                 hovered_hit_idx: None,
+                active_slider_drag: None,
+                side_bar_drag: None,
                 last_hover_render_t: std::time::Instant::now(),
                 dirty: true,
+                nav_pill_y: 0.0,
+                nav_pill_target_y: 0.0,
+                nav_pill_init: false,
+                page_trans_t: 1.0,
+                page_trans_dir: 1.0,
+                theme_pill_x: 0.0,
+                theme_pill_init: false,
+                lang_pill_x: 0.0,
+                lang_pill_init: false,
             }))
         }
     }
 
     /// Reliably brings Settings above active apps even when invoked from a WS_EX_NOACTIVATE Notch.
+    pub fn step_animation(&mut self, state: &AppState, dt: f32) -> bool {
+        let mut active = false;
+        let k = 1.0 - (-22.0 * dt).exp();
+
+        if self.nav_pill_init {
+            let dy = self.nav_pill_target_y - self.nav_pill_y;
+            if dy.abs() > 0.25 {
+                self.nav_pill_y += dy * k;
+                active = true;
+            } else {
+                self.nav_pill_y = self.nav_pill_target_y;
+            }
+        }
+        if self.page_trans_t < 1.0 {
+            self.page_trans_t = (self.page_trans_t + dt * 5.2).min(1.0);
+            active = true;
+        }
+        let theme_box_w = SIDEBAR_W - 28.0;
+        let half = (theme_box_w - 6.0) * 0.5;
+        let theme_target_x = if !state.config.settings_light_theme { 17.0 } else { 17.0 + half };
+        if self.theme_pill_init {
+            let dx = theme_target_x - self.theme_pill_x;
+            if dx.abs() > 0.25 {
+                self.theme_pill_x += dx * k;
+                active = true;
+            } else {
+                self.theme_pill_x = theme_target_x;
+            }
+        }
+        let seg_w = (theme_box_w - 6.0) / 5.0;
+        let lang_idx = AppLanguage::ALL.iter().position(|&l| l == state.config.language).unwrap_or(0);
+        let lang_target_x = 17.0 + (lang_idx as f32) * seg_w;
+        if self.lang_pill_init {
+            let dx = lang_target_x - self.lang_pill_x;
+            if dx.abs() > 0.25 {
+                self.lang_pill_x += dx * k;
+                active = true;
+            } else {
+                self.lang_pill_x = lang_target_x;
+            }
+        }
+        active
+    }
+
     pub fn bring_to_front(&self) {
         unsafe {
             let _ = ShowWindow(self.hwnd, SW_RESTORE);
@@ -458,28 +546,34 @@ impl SettingsWindow {
     fn draw_card(&self, r: Rect, rad: f32, pal: &Palette, border_override: Option<Rgba>, hoverable: bool) {
         let hov = hoverable && self.is_hovered(r);
         if pal.light {
-            // Subtle elevated shadow in Light Mode (Porcelain Studio depth)
+            // Crisp two-layer Porcelain Studio elevation shadow under cards
             self.renderer.fill_round_rect(
-                Rect::new(r.x, r.y + 1.5, r.w, r.h),
+                Rect::new(r.x, r.y + 3.0, r.w, r.h),
                 rad,
-                Rgba::new(0.06, 0.09, 0.16, 0.045),
+                Rgba::new(0.05, 0.08, 0.16, 0.032),
+            );
+            self.renderer.fill_round_rect(
+                Rect::new(r.x, r.y + 1.2, r.w, r.h),
+                rad,
+                Rgba::new(0.05, 0.08, 0.16, 0.052),
             );
         }
         self.renderer.fill_round_rect(r, rad, if hov { pal.card_hover } else { pal.card });
         let bc = border_override.unwrap_or(if hov {
-            if pal.light { Rgba::new(0.06, 0.09, 0.16, 0.20) } else { pal.white.with_alpha(0.18) }
+            if pal.light { Rgba::new(0.05, 0.08, 0.18, 0.24) } else { pal.white.with_alpha(0.22) }
         } else {
             pal.card_border
         });
         self.renderer.stroke_round_rect(r, rad, bc, if border_override.is_some() { 1.6 } else { 1.0 });
         if !pal.light && r.w > rad * 2.0 + 16.0 {
-            self.renderer.draw_line(r.x + rad, r.y + 0.8, r.right() - rad, r.y + 0.8, pal.specular, 0.85);
+            self.renderer.draw_line(r.x + rad, r.y + 0.8, r.right() - rad, r.y + 0.8, pal.specular, 0.9);
         }
     }
 
     pub fn render(&mut self, state: &AppState, capture_path: Option<&std::path::Path>) {
         self.hits.clear();
         self.dirty = false;
+        self.renderer.language = state.config.language;
         let pal = theme_palette(state.config.settings_light_theme);
         let glow = state.config.resolve_glow_palette();
         let accent = glow[0];
@@ -535,12 +629,12 @@ impl SettingsWindow {
         self.renderer.stroke_round_rect(badge, 12.0, accent.with_alpha(0.45), 1.0);
         draw_me_mascot(&self.renderer, badge.x + 20.0, badge.y + 20.0, MascotSize::Xs, &state.config, accent, 0.2, 0.0, 0.0, false, false, 0.0);
         self.renderer.draw_text("MeNotch", Rect::new(66.0, 14.0, 150.0, 22.0), 16.5, 700, pal.ink, 0, false);
-        self.renderer.draw_text("Linh vật Mẻ · v1.0.0", Rect::new(66.0, 36.0, 150.0, 16.0), 10.5, 500, pal.muted, 0, false);
+        self.renderer.draw_text("Linh vật Mẻ · v1.1.0", Rect::new(66.0, 36.0, 150.0, 16.0), 10.5, 500, pal.muted, 0, false);
 
         // =====================================================================
         // GROUPED SCROLLABLE SIDEBAR (with crisp left accent pill & hover lift)
         // =====================================================================
-        let footer_h = 128.0;
+        let footer_h = 178.0;
         let nav_clip = Rect::new(0.0, 64.0, SIDEBAR_W - 1.0, (h - 64.0 - footer_h).max(120.0));
         let groups: &[(&str, &[(SettingsSection, &str, &str)])] = &[
             (
@@ -577,6 +671,41 @@ impl SettingsWindow {
         ];
 
         self.renderer.push_clip(nav_clip);
+        // Compute active item Y first so the shared gliding pill renders cleanly BEHIND text/icons!
+        let mut scan_y = nav_clip.y + 4.0 - self.side_scroll;
+        for (_, items) in groups {
+            scan_y += 18.0;
+            for &(sec, _, _) in *items {
+                if self.section == sec {
+                    self.nav_pill_target_y = scan_y;
+                    if !self.nav_pill_init {
+                        self.nav_pill_y = scan_y;
+                        self.nav_pill_init = true;
+                    }
+                }
+                scan_y += 31.0;
+            }
+            scan_y += 7.0;
+        }
+        if self.nav_pill_init {
+            let pr = Rect::new(12.0, self.nav_pill_y, SIDEBAR_W - 24.0, 29.0);
+            if pr.bottom() >= nav_clip.y && pr.y <= nav_clip.bottom() {
+                self.renderer.fill_round_rect(
+                    pr,
+                    9.0,
+                    if pal.light { accent.with_alpha(0.14) } else { pal.white.with_alpha(0.11) },
+                );
+                self.renderer.stroke_round_rect(
+                    pr,
+                    9.0,
+                    if pal.light { accent.with_alpha(0.38) } else { pal.white.with_alpha(0.15) },
+                    1.0,
+                );
+                // Crisp glowing vertical accent bar gliding along with the active pill!
+                self.renderer.fill_round_rect(Rect::new(pr.x + 2.5, pr.y + 6.0, 3.0, pr.h - 12.0), 1.5, accent);
+            }
+        }
+
         let mut ny = nav_clip.y + 4.0 - self.side_scroll;
         for (g_title, items) in groups {
             if ny + 15.0 >= nav_clip.y && ny <= nav_clip.bottom() {
@@ -588,12 +717,7 @@ impl SettingsWindow {
                 if r.bottom() >= nav_clip.y && r.y <= nav_clip.bottom() {
                     let active = self.section == sec;
                     let hov = self.is_hovered(r);
-                    if active {
-                        self.renderer.fill_round_rect(r, 9.0, if pal.light { accent.with_alpha(0.14) } else { pal.white.with_alpha(0.11) });
-                        self.renderer.stroke_round_rect(r, 9.0, if pal.light { accent.with_alpha(0.36) } else { pal.white.with_alpha(0.14) }, 1.0);
-                        // Crisp vertical accent bar on left of active nav item!
-                        self.renderer.fill_round_rect(Rect::new(r.x + 2.5, r.y + 6.0, 3.0, r.h - 12.0), 1.5, accent);
-                    } else if hov {
+                    if !active && hov {
                         self.renderer.fill_round_rect(r, 9.0, pal.pill_bg);
                     }
                     draw_icon(&self.renderer, ico, r.x + 17.0, r.y + 14.5, 13.0, if active { accent } else if hov { pal.ink } else { pal.muted });
@@ -617,6 +741,48 @@ impl SettingsWindow {
         self.side_scroll = self.side_scroll.clamp(0.0, self.side_max_scroll);
         self.renderer.pop_clip();
 
+        // Crisp interactive draggable vertical scrollbar on sidebar when overflowing!
+        if self.side_max_scroll > 1.0 {
+            let track_y = nav_clip.y + 6.0;
+            let track_h = (nav_clip.h - 12.0).max(40.0);
+            let track_hit = Rect::new(SIDEBAR_W - 12.0, track_y, 10.0, track_h);
+            let is_bar_hov = self.is_hovered(track_hit) || self.side_bar_drag.is_some();
+            let bar_w = if is_bar_hov { 5.5 } else { 4.0 };
+            let bar_x = SIDEBAR_W - 4.0 - bar_w;
+            let track_vis = Rect::new(bar_x, track_y, bar_w, track_h);
+
+            let thumb_ratio = (nav_clip.h / total_side_h).clamp(0.22, 0.85);
+            let thumb_h = (track_h * thumb_ratio).max(28.0);
+            let travel = (track_h - thumb_h).max(1.0);
+            let ratio = (self.side_scroll / self.side_max_scroll).clamp(0.0, 1.0);
+            let thumb_y = track_y + ratio * travel;
+            let thumb_vis = Rect::new(bar_x, thumb_y, bar_w, thumb_h);
+
+            self.renderer.fill_round_rect(
+                track_vis,
+                bar_w * 0.5,
+                if pal.light {
+                    Rgba::new(0.05, 0.08, 0.18, if is_bar_hov { 0.12 } else { 0.07 })
+                } else {
+                    pal.white.with_alpha(if is_bar_hov { 0.14 } else { 0.08 })
+                },
+            );
+            let thumb_col = if self.side_bar_drag.is_some() {
+                accent
+            } else if is_bar_hov {
+                if pal.light { Rgba::new(0.05, 0.08, 0.18, 0.45) } else { pal.white.with_alpha(0.62) }
+            } else {
+                if pal.light { Rgba::new(0.05, 0.08, 0.18, 0.28) } else { pal.white.with_alpha(0.34) }
+            };
+            self.renderer.fill_round_rect(thumb_vis, bar_w * 0.5, thumb_col);
+
+            self.hits.push(SettingsHit {
+                rect: track_hit,
+                action: SettingsAction::SideScrollbar,
+                cursor: CursorKind::Hand,
+            });
+        }
+
         // =====================================================================
         // SIDEBAR FOOTER (Guaranteed 100% visible with generous bottom margin!)
         // =====================================================================
@@ -628,30 +794,77 @@ impl SettingsWindow {
         let half = (theme_box.w - 6.0) * 0.5;
         let dark_r = Rect::new(theme_box.x + 3.0, theme_box.y + 3.0, half, 26.0);
         let light_r = Rect::new(dark_r.right(), theme_box.y + 3.0, half, 26.0);
-        if !pal.light {
-            self.renderer.fill_round_rect(dark_r, 8.0, pal.white);
-            draw_icon(&self.renderer, "moon", dark_r.x + 28.0, dark_r.y + 13.0, 11.5, pal.dark_ink);
-            self.renderer.draw_text("Tối", Rect::new(dark_r.x + 38.0, dark_r.y, 40.0, 26.0), 11.5, 700, pal.dark_ink, 0, false);
-            draw_icon(&self.renderer, "sun", light_r.x + 24.0, light_r.y + 13.0, 11.5, pal.muted);
-            self.renderer.draw_text("Sáng", Rect::new(light_r.x + 34.0, light_r.y, 44.0, 26.0), 11.5, 500, pal.muted, 0, false);
-        } else {
-            self.renderer.fill_round_rect(light_r, 8.0, pal.white);
-            draw_icon(&self.renderer, "moon", dark_r.x + 28.0, dark_r.y + 13.0, 11.5, pal.muted);
-            self.renderer.draw_text("Tối", Rect::new(dark_r.x + 38.0, dark_r.y, 40.0, 26.0), 11.5, 500, pal.muted, 0, false);
-            draw_icon(&self.renderer, "sun", light_r.x + 24.0, light_r.y + 13.0, 11.5, pal.dark_ink);
-            self.renderer.draw_text("Sáng", Rect::new(light_r.x + 34.0, light_r.y, 44.0, 26.0), 11.5, 700, pal.dark_ink, 0, false);
+        let theme_target_x = if !pal.light { dark_r.x } else { light_r.x };
+        if !self.theme_pill_init {
+            self.theme_pill_x = theme_target_x;
+            self.theme_pill_init = true;
         }
+        let th_pill = Rect::new(self.theme_pill_x, theme_box.y + 3.0, half, 26.0);
+        if pal.light {
+            self.renderer.fill_round_rect(Rect::new(th_pill.x, th_pill.y + 1.2, th_pill.w, th_pill.h), 8.0, Rgba::new(0.05, 0.08, 0.16, 0.08));
+            self.renderer.fill_round_rect(th_pill, 8.0, pal.white);
+            self.renderer.stroke_round_rect(th_pill, 8.0, Rgba::new(0.05, 0.08, 0.18, 0.14), 0.9);
+        } else {
+            self.renderer.fill_round_rect(th_pill, 8.0, pal.white);
+            self.renderer.stroke_round_rect(th_pill, 8.0, pal.white.with_alpha(0.45), 0.9);
+        }
+        draw_icon(&self.renderer, "moon", dark_r.x + 28.0, dark_r.y + 13.0, 11.5, if !pal.light { pal.dark_ink } else { pal.muted });
+        self.renderer.draw_text("Tối", Rect::new(dark_r.x + 38.0, dark_r.y, 40.0, 26.0), 11.5, if !pal.light { 700 } else { 500 }, if !pal.light { pal.dark_ink } else { pal.muted }, 0, false);
+        draw_icon(&self.renderer, "sun", light_r.x + 24.0, light_r.y + 13.0, 11.5, if pal.light { pal.dark_ink } else { pal.muted });
+        self.renderer.draw_text("Sáng", Rect::new(light_r.x + 34.0, light_r.y, 44.0, 26.0), 11.5, if pal.light { 700 } else { 500 }, if pal.light { pal.dark_ink } else { pal.muted }, 0, false);
         self.hits.push(SettingsHit { rect: dark_r, action: SettingsAction::ToggleLightTheme(false), cursor: CursorKind::Hand });
         self.hits.push(SettingsHit { rect: light_r, action: SettingsAction::ToggleLightTheme(true), cursor: CursorKind::Hand });
+
+        // Clean cohesive 5-language switcher row matching Tối | Sáng pill design language
+        self.renderer.draw_text("Ngôn ngữ", Rect::new(16.0, fy + 48.0, 90.0, 14.0), 9.4, 700, pal.muted.with_alpha(0.76), 0, false);
+        let lang_box = Rect::new(14.0, fy + 64.0, SIDEBAR_W - 28.0, 28.0);
+        self.renderer.fill_round_rect(lang_box, 9.0, pal.pill_bg);
+        let seg_w = (lang_box.w - 6.0) / 5.0;
+        let lang_idx = AppLanguage::ALL.iter().position(|&l| l == state.config.language).unwrap_or(0);
+        let lang_target_x = lang_box.x + 3.0 + (lang_idx as f32) * seg_w;
+        if !self.lang_pill_init {
+            self.lang_pill_x = lang_target_x;
+            self.lang_pill_init = true;
+        }
+        let lp_r = Rect::new(self.lang_pill_x, lang_box.y + 3.0, seg_w, 22.0);
+        if pal.light {
+            self.renderer.fill_round_rect(Rect::new(lp_r.x, lp_r.y + 1.0, lp_r.w, lp_r.h), 7.0, Rgba::new(0.05, 0.08, 0.16, 0.08));
+            self.renderer.fill_round_rect(lp_r, 7.0, pal.white);
+            self.renderer.stroke_round_rect(lp_r, 7.0, Rgba::new(0.05, 0.08, 0.18, 0.14), 0.9);
+        } else {
+            self.renderer.fill_round_rect(lp_r, 7.0, pal.white);
+        }
+        for (i, &lang) in AppLanguage::ALL.iter().enumerate() {
+            let sr = Rect::new(lang_box.x + 3.0 + (i as f32) * seg_w, lang_box.y + 3.0, seg_w, 22.0);
+            let active = state.config.language == lang;
+            let hov = self.is_hovered(sr);
+            if !active && hov {
+                self.renderer.fill_round_rect(sr, 7.0, pal.pill_hover);
+            }
+            self.renderer.draw_text(
+                lang.code(),
+                sr,
+                9.8,
+                if active { 800 } else { 600 },
+                if active { pal.dark_ink } else if hov { pal.ink } else { pal.muted },
+                1,
+                false,
+            );
+            self.hits.push(SettingsHit {
+                rect: sr,
+                action: SettingsAction::SetLanguage(lang),
+                cursor: CursorKind::Hand,
+            });
+        }
 
         let chip_lbl = if state.stats.cpu_name.is_empty() {
             "Hệ thống".to_string()
         } else {
             state.stats.cpu_name.clone()
         };
-        self.renderer.draw_text(&chip_lbl, Rect::new(14.0, fy + 50.0, 96.0, 18.0), 9.8, 600, pal.muted, 0, false);
+        self.renderer.draw_text(&chip_lbl, Rect::new(14.0, fy + 100.0, 96.0, 18.0), 9.8, 600, pal.muted, 0, false);
         let sys_txt = format!("Pin {}% · CPU {}%", state.stats.battery_percent, state.stats.cpu_percent);
-        self.renderer.draw_text(&sys_txt, Rect::new(112.0, fy + 50.0, SIDEBAR_W - 126.0, 18.0), 10.5, 700, emerald, 2, false);
+        self.renderer.draw_text(&sys_txt, Rect::new(112.0, fy + 100.0, SIDEBAR_W - 126.0, 18.0), 10.5, 700, emerald, 2, false);
 
         let exit_r = Rect::new(14.0, h - 48.0, SIDEBAR_W - 28.0, 34.0);
         let exit_hov = self.is_hovered(exit_r);
@@ -665,8 +878,30 @@ impl SettingsWindow {
         // MAIN SCROLLABLE CONTENT PANE (generous padding, zero edge clipping!)
         // =====================================================================
         let main_clip = Rect::new(SIDEBAR_W + 1.0, 0.0, (w - SIDEBAR_W - 1.0).max(200.0), h);
-        let pane = Rect::new(SIDEBAR_W + 28.0, 22.0, (w - SIDEBAR_W - 58.0).max(200.0), (h - 44.0).max(200.0));
+        // Smooth cubic ease-out vertical slide & opacity fade when switching Settings sections!
+        let t_raw = self.page_trans_t.clamp(0.0, 1.0);
+        let t_ease = 1.0 - (1.0 - t_raw).powi(3);
+        let slide_dy = (1.0 - t_ease) * 16.0 * self.page_trans_dir;
+        let pane = Rect::new(SIDEBAR_W + 28.0, 22.0 + slide_dy, (w - SIDEBAR_W - 58.0).max(200.0), (h - 44.0).max(200.0));
         self.renderer.push_clip(main_clip);
+        let mut page_layer_pushed = false;
+        let mut page_layer_params: Option<windows::Win32::Graphics::Direct2D::D2D1_LAYER_PARAMETERS1> = None;
+        if t_raw < 0.99 {
+            unsafe {
+                let params = windows::Win32::Graphics::Direct2D::D2D1_LAYER_PARAMETERS1 {
+                    contentBounds: crate::render::d2d::to_rect(main_clip),
+                    geometricMask: std::mem::ManuallyDrop::new(None::<windows::Win32::Graphics::Direct2D::ID2D1Geometry>),
+                    maskAntialiasMode: windows::Win32::Graphics::Direct2D::D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+                    maskTransform: windows::Foundation::Numerics::Matrix3x2::identity(),
+                    opacity: (0.20 + 0.80 * t_ease).clamp(0.0, 1.0),
+                    opacityBrush: std::mem::ManuallyDrop::new(None::<windows::Win32::Graphics::Direct2D::ID2D1Brush>),
+                    layerOptions: windows::Win32::Graphics::Direct2D::D2D1_LAYER_OPTIONS1_NONE,
+                };
+                self.renderer.ctx.PushLayer(&params, None);
+                page_layer_params = Some(params);
+                page_layer_pushed = true;
+            }
+        }
 
         let start_y = pane.y - self.main_scroll;
         let end_y = match self.section {
@@ -682,6 +917,13 @@ impl SettingsWindow {
             SettingsSection::System => self.draw_system(state, pane, start_y, &pal, accent, emerald, amber),
             SettingsSection::About => self.draw_about(state, pane, start_y, &pal, accent, emerald, sky),
         };
+
+        if page_layer_pushed {
+            unsafe {
+                self.renderer.ctx.PopLayer();
+            }
+            drop(page_layer_params);
+        }
 
         let content_h = (end_y - start_y) + 46.0;
         self.main_max_scroll = (content_h - (h - 24.0)).max(0.0);
@@ -710,7 +952,7 @@ impl SettingsWindow {
             r,
             9.0,
             if active {
-                accent.with_alpha(if pal.light { 0.16 } else { 0.26 })
+                accent.with_alpha(if pal.light { 0.19 } else { 0.28 })
             } else if hov {
                 pal.pill_hover
             } else {
@@ -720,8 +962,8 @@ impl SettingsWindow {
         self.renderer.stroke_round_rect(
             r,
             9.0,
-            if active { accent.with_alpha(0.72) } else if hov { accent.with_alpha(0.32) } else { pal.card_border },
-            1.0,
+            if active { accent.with_alpha(0.84) } else if hov { accent.with_alpha(0.38) } else { pal.card_border },
+            if active { 1.2 } else { 1.0 },
         );
         self.renderer.draw_text(label, r, 11.0, if active { 700 } else { 500 }, if active || hov { pal.ink } else { pal.muted }, 1, false);
         self.hits.push(SettingsHit { rect: r, action, cursor: CursorKind::Hand });
@@ -859,8 +1101,18 @@ impl SettingsWindow {
         self.draw_card(gc, 12.0, pal, None, false);
         self.renderer.draw_text(&format!("Cường độ ánh sáng đáy: {}%", state.config.glow_intensity), Rect::new(gc.x + 14.0, gc.y + 10.0, 260.0, 18.0), 12.0, 600, pal.ink, 0, false);
         let bar = Rect::new(gc.x + 14.0, gc.y + 36.0, gc.w - 150.0, 6.0);
+        let gfrac = (state.config.glow_intensity as f32 / 100.0).clamp(0.0, 1.0);
         self.renderer.fill_round_rect(bar, 3.0, pal.pill_bg);
-        self.renderer.fill_round_rect(Rect::new(bar.x, bar.y, (bar.w * state.config.glow_intensity as f32 / 100.0).max(4.0), 6.0), 3.0, accent);
+        self.renderer.fill_round_rect(Rect::new(bar.x, bar.y, (bar.w * gfrac).max(4.0), 6.0), 3.0, accent);
+        let gtx = bar.x + bar.w * gfrac;
+        let g_drag = self.active_slider_drag.is_some_and(|d| d.0 == 0);
+        self.renderer.fill_circle(gtx, bar.y + 3.0, if g_drag { 8.0 } else { 6.5 }, pal.white);
+        self.renderer.stroke_ellipse(gtx, bar.y + 3.0, if g_drag { 8.0 } else { 6.5 }, if g_drag { 8.0 } else { 6.5 }, accent, 1.6);
+        self.hits.push(SettingsHit {
+            rect: Rect::new(bar.x - 6.0, bar.y - 10.0, bar.w + 12.0, 26.0),
+            action: SettingsAction::SetGlowPercent(state.config.glow_intensity),
+            cursor: CursorKind::Hand,
+        });
         self.pill(Rect::new(gc.right() - 118.0, gc.y + 16.0, 48.0, 28.0), "−15%", false, pal, accent, SettingsAction::AdjustGlow(-15));
         self.pill(Rect::new(gc.right() - 62.0, gc.y + 16.0, 48.0, 28.0), "+15%", false, pal, accent, SettingsAction::AdjustGlow(15));
         y += 74.0;
@@ -960,8 +1212,18 @@ impl SettingsWindow {
         self.draw_card(op_c, 12.0, pal, None, false);
         self.renderer.draw_text(&format!("Độ rõ hình nền App: {}%", state.config.background_opacity), Rect::new(op_c.x + 14.0, op_c.y + 9.0, 260.0, 18.0), 12.0, 600, pal.ink, 0, false);
         let obar = Rect::new(op_c.x + 14.0, op_c.y + 34.0, op_c.w - 150.0, 6.0);
+        let ofrac = ((state.config.background_opacity as f32 - 15.0) / 70.0).clamp(0.0, 1.0);
         self.renderer.fill_round_rect(obar, 3.0, pal.pill_bg);
-        self.renderer.fill_round_rect(Rect::new(obar.x, obar.y, (obar.w * ((state.config.background_opacity as f32 - 15.0) / 70.0).clamp(0.05, 1.0)).max(6.0), 6.0), 3.0, accent);
+        self.renderer.fill_round_rect(Rect::new(obar.x, obar.y, (obar.w * ofrac).max(6.0), 6.0), 3.0, accent);
+        let otx = obar.x + obar.w * ofrac;
+        let o_drag = self.active_slider_drag.is_some_and(|d| d.0 == 1);
+        self.renderer.fill_circle(otx, obar.y + 3.0, if o_drag { 8.0 } else { 6.5 }, pal.white);
+        self.renderer.stroke_ellipse(otx, obar.y + 3.0, if o_drag { 8.0 } else { 6.5 }, if o_drag { 8.0 } else { 6.5 }, accent, 1.6);
+        self.hits.push(SettingsHit {
+            rect: Rect::new(obar.x - 6.0, obar.y - 10.0, obar.w + 12.0, 26.0),
+            action: SettingsAction::SetBackgroundOpacityPercent(state.config.background_opacity),
+            cursor: CursorKind::Hand,
+        });
         self.pill(Rect::new(op_c.right() - 118.0, op_c.y + 14.0, 48.0, 28.0), "−10%", false, pal, accent, SettingsAction::AdjustBackgroundOpacity(-10));
         self.pill(Rect::new(op_c.right() - 62.0, op_c.y + 14.0, 48.0, 28.0), "+10%", false, pal, accent, SettingsAction::AdjustBackgroundOpacity(10));
         y += 66.0;
@@ -1055,10 +1317,27 @@ impl SettingsWindow {
                 }
             }
             let pill_w = (tile.w * 0.56).clamp(44.0, 74.0);
-            let pill_y = if state.config.notch_style == NotchStyle::Floating { tile.y + 6.0 } else { tile.y + 0.5 };
-            let pill_r = Rect::new(tile.x + (tile.w - pill_w) * 0.5, pill_y, pill_w, 13.0);
-            self.renderer.fill_round_rect(pill_r, if state.config.notch_style == NotchStyle::Floating { 6.5 } else { 4.5 }, notch_col);
-            self.renderer.fill_circle(pill_r.x + 9.0, pill_r.y + 6.5, 2.0, if is_lt { Rgba::from_hex("#38bdf8").unwrap() } else { accent });
+            if state.config.notch_style == NotchStyle::Floating {
+                let pill_r = Rect::new(tile.x + (tile.w - pill_w) * 0.5, tile.y + 7.5, pill_w, 13.5);
+                self.renderer.fill_round_rect(pill_r, 6.75, notch_col);
+                let rim = if is_lt { Rgba::new(0.08, 0.14, 0.25, 0.14) } else { pal.white.with_alpha(0.22) };
+                self.renderer.stroke_round_rect(pill_r, 6.75, rim, 0.85);
+                self.renderer.fill_circle(pill_r.x + 9.0, pill_r.y + 6.75, 2.0, if is_lt { Rgba::from_hex("#38bdf8").unwrap() } else { accent });
+                self.renderer.fill_circle(pill_r.right() - 9.0, pill_r.y + 6.75, 1.6, if is_lt { Rgba::new(0.1, 0.15, 0.25, 0.55) } else { pal.white.with_alpha(0.72) });
+            } else {
+                let nr = Rect::new(tile.x + (tile.w - pill_w) * 0.5, tile.y + 0.5, pill_w, 14.0);
+                if let Ok(g) = self.renderer.build_classic_notch_geometry(nr, 5.5, 4.8) {
+                    unsafe {
+                        self.renderer.ctx.FillGeometry(&g, self.renderer.brush(notch_col), None);
+                        let rim = if is_lt { Rgba::new(0.08, 0.14, 0.25, 0.14) } else { pal.white.with_alpha(0.18) };
+                        self.renderer.ctx.DrawGeometry(&g, self.renderer.brush(rim), 0.75, None);
+                    }
+                } else {
+                    self.renderer.fill_round_rect(nr, 4.5, notch_col);
+                }
+                self.renderer.fill_circle(nr.x + 10.0, nr.y + 7.0, 2.0, if is_lt { Rgba::from_hex("#38bdf8").unwrap() } else { accent });
+                self.renderer.fill_circle(nr.right() - 10.0, nr.y + 7.0, 1.6, if is_lt { Rgba::new(0.1, 0.15, 0.25, 0.55) } else { pal.white.with_alpha(0.72) });
+            }
             self.renderer.fill_round_rect(Rect::new(tile.x + tile.w * 0.30, tile.bottom() - 6.0, tile.w * 0.40, 2.4), 1.2, if is_lt { Rgba::new(0.1, 0.15, 0.25, 0.22) } else { pal.white.with_alpha(0.32) });
 
             let bdr_c = if sel { accent } else if is_lt { Rgba::new(0.1, 0.16, 0.28, 0.16) } else { pal.white.with_alpha(0.14) };
@@ -1075,11 +1354,14 @@ impl SettingsWindow {
         self.renderer.draw_text("MÀN HÌNH & VỊ TRÍ NEO", Rect::new(area.x, y, area.w, 16.0), 9.6, 700, pal.muted, 0, false);
         y += 20.0;
 
-        let pos_card = Rect::new(area.x, y, area.w, 114.0);
+        let is_floating = state.config.notch_style == NotchStyle::Floating;
+        let is_free_pill = state.config.is_free_floating();
+        let pos_card_h = 114.0;
+        let pos_card = Rect::new(area.x, y, area.w, pos_card_h);
         self.draw_card(pos_card, 14.0, pal, None, false);
 
-        // Mini monitor diagram on left showing live Notch Anchor position!
-        let mon = Rect::new(pos_card.x + 16.0, pos_card.y + 16.0, 128.0, 74.0);
+        // Mini monitor diagram on left showing live Notch Anchor position (NEVER overlaps "1"!)
+        let mon = Rect::new(pos_card.x + 16.0, pos_card.y + (pos_card_h - 74.0) * 0.5 - 3.0, 128.0, 74.0);
         self.renderer.fill_round_rect(mon, 10.0, Rgba::from_hex("#0d1526").unwrap());
         self.renderer.stroke_round_rect(mon, 10.0, accent.with_alpha(0.65), 1.5);
         self.renderer.fill_round_rect(Rect::new(mon.x + 48.0, mon.bottom() + 4.0, 32.0, 4.0), 2.0, accent.with_alpha(0.55));
@@ -1088,20 +1370,37 @@ impl SettingsWindow {
             NotchAnchor::Left => mon.x + 10.0,
             NotchAnchor::Center => mon.x + (mon.w - mini_w) * 0.5,
             NotchAnchor::Right => mon.right() - mini_w - 10.0,
+            NotchAnchor::Free => mon.x + (mon.w - mini_w) * 0.72,
         };
-        let mini_y = if state.config.notch_style == NotchStyle::Floating { mon.y + 6.0 } else { mon.y + 0.5 };
-        self.renderer.fill_round_rect(Rect::new(mini_x, mini_y, mini_w, 7.0), 3.5, accent);
-        self.renderer.draw_text("1", Rect::new(mon.x, mon.y + 22.0, mon.w, 20.0), 15.0, 700, pal.white, 1, false);
-        let main_badge = Rect::new(mon.x + 42.0, mon.y + 44.0, 44.0, 16.0);
+        if is_floating {
+            let mini_y = if is_free_pill { mon.y + 11.0 } else { mon.y + 6.0 };
+            if is_free_pill {
+                // Subtle floating glow halo around the movable mini pill
+                self.renderer.stroke_round_rect(Rect::new(mini_x - 3.0, mini_y - 3.0, mini_w + 6.0, 13.0), 6.5, accent.with_alpha(0.45), 1.0);
+            }
+            self.renderer.fill_round_rect(Rect::new(mini_x, mini_y, mini_w, 7.0), 3.5, accent);
+        } else {
+            let nr = Rect::new(mini_x, mon.y + 0.5, mini_w, 8.5);
+            if let Ok(g) = self.renderer.build_classic_notch_geometry(nr, 3.8, 3.2) {
+                unsafe {
+                    self.renderer.ctx.FillGeometry(&g, self.renderer.brush(accent), None);
+                }
+            } else {
+                self.renderer.fill_round_rect(nr, 3.0, accent);
+            }
+        }
+        self.renderer.draw_text("1", Rect::new(mon.x, mon.y + 24.0, mon.w, 20.0), 15.0, 700, pal.white, 1, false);
+        let main_badge = Rect::new(mon.x + 42.0, mon.y + 46.0, 44.0, 16.0);
         self.renderer.fill_round_rect(main_badge, 8.0, pal.white.with_alpha(0.14));
         self.renderer.draw_text("Chính", main_badge, 9.5, 600, pal.white, 1, false);
 
         let rx = mon.right() + 18.0;
         let rw = (pos_card.right() - rx - 16.0).max(180.0);
-        self.renderer.draw_text("Vị trí neo trên cạnh màn hình", Rect::new(rx, pos_card.y + 16.0, rw, 18.0), 12.5, 700, pal.ink, 0, false);
-        self.renderer.draw_text("Neo Notch ở bên trái, chính giữa hoặc bên phải màn hình chính.", Rect::new(rx, pos_card.y + 35.0, rw, 16.0), 10.5, 400, pal.muted, 0, false);
+        self.renderer.draw_text("Vị trí neo trên cạnh màn hình", Rect::new(rx, pos_card.y + 18.0, rw, 18.0), 12.5, 700, pal.ink, 0, false);
+        let pos_desc = "Neo Notch ở bên trái, chính giữa hoặc bên phải màn hình chính.";
+        self.renderer.draw_text(pos_desc, Rect::new(rx, pos_card.y + 38.0, rw, 16.0), 10.5, 400, pal.muted, 0, false);
+        let ay_anc = pos_card.y + 64.0;
         let aw3 = (rw - 16.0) / 3.0;
-        let ay_anc = pos_card.y + 62.0;
         for (i, (anc, lbl)) in [(NotchAnchor::Left, "Trái"), (NotchAnchor::Center, "Giữa"), (NotchAnchor::Right, "Phải")].into_iter().enumerate() {
             self.pill(
                 Rect::new(rx + (i as f32) * (aw3 + 8.0), ay_anc, aw3, 30.0),
@@ -1112,30 +1411,156 @@ impl SettingsWindow {
                 SettingsAction::SetNotchAnchor(anc),
             );
         }
-        y += 126.0;
+        y += pos_card_h + 12.0;
+
+        // Dedicated stand-out card for FREE DRAG mode (Floating Pill only!)
+        if is_floating {
+            let emerald = Rgba::from_hex("#10b981").unwrap();
+            let free_card = Rect::new(area.x, y, area.w, 72.0);
+            let hov = self.is_hovered(free_card);
+            unsafe {
+                let stops = if is_free_pill {
+                    [
+                        (0.0, accent.with_alpha(if pal.light { 0.16 } else { 0.22 })),
+                        (0.55, emerald.with_alpha(if pal.light { 0.08 } else { 0.10 })),
+                        (1.0, accent.with_alpha(if pal.light { 0.10 } else { 0.14 })),
+                    ]
+                } else {
+                    [
+                        (0.0, accent.with_alpha(if hov { 0.14 } else { 0.08 })),
+                        (0.55, accent.with_alpha(if hov { 0.07 } else { 0.04 })),
+                        (1.0, Rgba::new(0.10, 0.14, 0.24, if pal.light { 0.04 } else { 0.28 })),
+                    ]
+                };
+                if let Ok(gb) = self.renderer.linear_gradient_brush(
+                    (free_card.x, free_card.y),
+                    (free_card.right(), free_card.bottom()),
+                    &stops,
+                ) {
+                    let rr = windows::Win32::Graphics::Direct2D::D2D1_ROUNDED_RECT {
+                        rect: crate::render::d2d::to_rect(free_card),
+                        radiusX: 14.0,
+                        radiusY: 14.0,
+                    };
+                    self.renderer.ctx.FillRoundedRectangle(&rr, &gb);
+                }
+            }
+            let bdr = if is_free_pill {
+                accent.with_alpha(0.88)
+            } else if hov {
+                accent.with_alpha(0.62)
+            } else {
+                accent.with_alpha(0.38)
+            };
+            self.renderer.stroke_round_rect(free_card, 14.0, bdr, if is_free_pill { 1.7 } else { 1.2 });
+
+            let ic = Rect::new(free_card.x + 14.0, free_card.y + 16.0, 40.0, 40.0);
+            self.renderer.fill_round_rect(ic, 12.0, if is_free_pill { accent } else { accent.with_alpha(0.20) });
+            draw_icon(
+                &self.renderer,
+                "sparkle",
+                ic.x + 20.0,
+                ic.y + 20.0,
+                16.0,
+                if is_free_pill { pal.dark_ink } else { accent },
+            );
+
+            let tx = ic.right() + 14.0;
+            let title_str = "Chế độ Tự do · Kéo thả khắp màn hình";
+            let title_w = self.renderer.measure_text_width(title_str, 13.0, 700).ceil() + 4.0;
+            self.renderer.draw_text(title_str, Rect::new(tx, free_card.y + 15.0, title_w, 20.0), 13.0, 700, pal.ink, 0, false);
+
+            let badge_col = if is_free_pill { emerald } else { accent };
+            let badge_lbl = if is_free_pill { "ĐANG BẬT" } else { "ĐẶC BIỆT" };
+            let badge_w = self.renderer.measure_text_width(badge_lbl, 8.8, 800).ceil() + 14.0;
+            let badge_r = Rect::new(tx + title_w + 6.0, free_card.y + 16.0, badge_w, 17.0);
+            self.renderer.fill_round_rect(badge_r, 8.5, badge_col.with_alpha(0.22));
+            self.renderer.stroke_round_rect(badge_r, 8.5, badge_col.with_alpha(0.55), 0.9);
+            self.renderer.draw_text(badge_lbl, badge_r, 8.8, 800, badge_col, 1, false);
+
+            let btn_w = 108.0;
+            let desc_w = (free_card.right() - btn_w - 28.0 - tx).max(120.0);
+            self.renderer.draw_text(
+                "Bỏ neo cạnh trên · Tắt thu gọn sợi chỉ · Kéo từ viên thuốc hoặc Header khi mở.",
+                Rect::new(tx, free_card.y + 37.0, desc_w, 20.0),
+                10.5,
+                400,
+                pal.muted,
+                0,
+                false,
+            );
+
+            let btn_r = Rect::new(free_card.right() - btn_w - 14.0, free_card.y + 20.0, btn_w, 32.0);
+            let next_anc = if is_free_pill { NotchAnchor::Center } else { NotchAnchor::Free };
+            self.renderer.fill_round_rect(btn_r, 16.0, if is_free_pill { emerald } else { accent });
+            let btn_txt = if is_free_pill { "Đang bật" } else { "Bật Tự do" };
+            self.renderer.draw_text(btn_txt, btn_r, 11.0, 700, pal.dark_ink, 1, false);
+            self.hits.push(SettingsHit {
+                rect: free_card,
+                action: SettingsAction::SetNotchAnchor(next_anc),
+                cursor: CursorKind::Hand,
+            });
+            y += 84.0;
+        }
 
         y = self.icon_toggle_row(y, area, "timer", Rgba::from_hex("#38bdf8").unwrap(), "Hiện ngày & đồng hồ trên thanh thu gọn", "Hiển thị thứ, ngày tháng và giờ hiện tại ngay cạnh Mẻ khi thu gọn", state.config.show_clock_in_pill, pal, accent, SettingsAction::ToggleClockInPill);
 
-        let szc = Rect::new(area.x, y, area.w, 138.0);
+        let szc = Rect::new(area.x, y, area.w, 152.0);
         self.draw_card(szc, 14.0, pal, None, false);
         self.renderer.draw_text("Kích thước mặc định & Tinh chỉnh chiều dài / chiều rộng (px)", Rect::new(szc.x + 14.0, szc.y + 10.0, szc.w - 28.0, 18.0), 12.0, 700, pal.ink, 0, false);
 
         let sw4 = (szc.w - 52.0) / 4.0;
-        self.pill(Rect::new(szc.x + 14.0, szc.y + 36.0, sw4, 30.0), "Nhỏ gọn", state.config.notch_size == NotchSize::Compact, pal, accent, SettingsAction::SetNotchSize(NotchSize::Compact));
-        self.pill(Rect::new(szc.x + 22.0 + sw4, szc.y + 36.0, sw4, 30.0), "Tiêu chuẩn", state.config.notch_size == NotchSize::Standard, pal, accent, SettingsAction::SetNotchSize(NotchSize::Standard));
-        self.pill(Rect::new(szc.x + 30.0 + sw4 * 2.0, szc.y + 36.0, sw4, 30.0), "Rộng rãi", state.config.notch_size == NotchSize::Wide, pal, accent, SettingsAction::SetNotchSize(NotchSize::Wide));
-        self.pill(Rect::new(szc.x + 38.0 + sw4 * 3.0, szc.y + 36.0, sw4, 30.0), "Đặt lại px", false, pal, accent, SettingsAction::ResetSize);
+        let presets = [
+            ("Nhỏ gọn", "440 × 246 px", state.config.notch_size == NotchSize::Compact, SettingsAction::SetNotchSize(NotchSize::Compact)),
+            ("Tiêu chuẩn", "564 × 292 px", state.config.notch_size == NotchSize::Standard, SettingsAction::SetNotchSize(NotchSize::Standard)),
+            ("Rộng rãi", "654 × 324 px", state.config.notch_size == NotchSize::Wide, SettingsAction::SetNotchSize(NotchSize::Wide)),
+            ("Đặt lại px", "Về 0px mặc định", false, SettingsAction::ResetSize),
+        ];
+        for (i, (title, sub, active, act)) in presets.into_iter().enumerate() {
+            let pr = Rect::new(szc.x + 14.0 + (i as f32) * (sw4 + 8.0), szc.y + 34.0, sw4, 42.0);
+            let hov = self.is_hovered(pr);
+            self.renderer.fill_round_rect(
+                pr,
+                10.0,
+                if active {
+                    if pal.light { pal.dark_ink } else { pal.white }
+                } else if hov {
+                    pal.pill_hover
+                } else {
+                    pal.pill_bg
+                },
+            );
+            self.renderer.stroke_round_rect(
+                pr,
+                10.0,
+                if active { accent } else if hov { pal.ink.with_alpha(0.32) } else { pal.card_border },
+                if active { 1.4 } else { 1.0 },
+            );
+            let fg_title = if active {
+                if pal.light { pal.white } else { pal.dark_ink }
+            } else {
+                pal.ink
+            };
+            let fg_sub = if active {
+                if pal.light { pal.white.with_alpha(0.76) } else { pal.dark_ink.with_alpha(0.68) }
+            } else {
+                pal.muted
+            };
+            self.renderer.draw_text(title, Rect::new(pr.x + 4.0, pr.y + 5.0, pr.w - 8.0, 17.0), 11.2, 700, fg_title, 1, false);
+            self.renderer.draw_text(sub, Rect::new(pr.x + 4.0, pr.y + 22.0, pr.w - 8.0, 14.0), 9.4, 600, fg_sub, 1, false);
+            self.hits.push(SettingsHit { rect: pr, action: act, cursor: CursorKind::Hand });
+        }
 
         let aw = (szc.w - 44.0) / 3.0;
-        let ay = szc.y + 80.0;
-        let scale_f: f32 = match state.config.notch_size {
-            NotchSize::Compact => 0.90,
-            NotchSize::Standard => 1.0,
-            NotchSize::Wide => 1.09,
+        let ay = szc.y + 90.0;
+        let (scale_f, delta_h, pill_delta): (f32, f32, f32) = match state.config.notch_size {
+            NotchSize::Compact => (0.78, -46.0, -36.0),
+            NotchSize::Standard => (1.0, 0.0, 0.0),
+            NotchSize::Wide => (1.16, 32.0, 36.0),
         };
-        let eff_w = ((544.0 * scale_f).round() + state.config.notch_width_offset as f32).clamp(380.0, 796.0) as i32;
-        let eff_h = (276.0 + state.config.notch_height_offset as f32).clamp(200.0, 512.0) as i32;
-        let eff_pill = (248.0 + state.config.pill_width_offset as f32).clamp(172.0, 420.0) as i32;
+        let eff_w = ((564.0 * scale_f).round() + state.config.notch_width_offset as f32).clamp(404.0, 796.0) as i32;
+        let eff_h = (292.0 + delta_h + state.config.notch_height_offset as f32).clamp(196.0, 512.0) as i32;
+        let eff_pill = (248.0 + pill_delta + state.config.pill_width_offset as f32).clamp(172.0, 420.0) as i32;
         let adj = [
             (format!("Rộng mở: {eff_w}px ({:+}px)", state.config.notch_width_offset), SettingsAction::AdjustWidthOffset(-20), SettingsAction::AdjustWidthOffset(20)),
             (format!("Cao mở: {eff_h}px ({:+}px)", state.config.notch_height_offset), SettingsAction::AdjustHeightOffset(-15), SettingsAction::AdjustHeightOffset(15)),
@@ -1147,7 +1572,7 @@ impl SettingsWindow {
             self.pill(Rect::new(bx, ay + 20.0, (aw - 6.0) * 0.5, 24.0), "−", false, pal, accent, dec);
             self.pill(Rect::new(bx + (aw - 6.0) * 0.5 + 6.0, ay + 20.0, (aw - 6.0) * 0.5, 24.0), "+", false, pal, accent, inc);
         }
-        y + 150.0
+        y + 164.0
     }
 
     // =========================================================================
@@ -1247,43 +1672,101 @@ impl SettingsWindow {
         }
         y += 84.0;
 
-        let card = Rect::new(area.x, y, area.w, 96.0);
+        let card = Rect::new(area.x, y, area.w, 146.0);
         self.draw_card(card, 14.0, pal, None, false);
         for (i, (l, m)) in [("Phản ứng", MascotMode::Reactive), ("Luôn thức", MascotMode::Awake), ("Buồn ngủ", MascotMode::Sleepy), ("Ẩn Mẻ", MascotMode::Off)].into_iter().enumerate() {
             self.pill(Rect::new(card.x + 12.0 + (i as f32) * 82.0, card.y + 12.0, 76.0, 28.0), l, state.config.mascot_mode == m, pal, accent, SettingsAction::SetMascotMode(m));
         }
 
-        let mut sx = card.right() - 242.0;
+        // Dedicated color row with explicit current-color label + named swatches
+        let swatches: [(&str, &str); 7] = [
+            ("", "Tự động"),
+            ("#38bdf8", "Xanh"),
+            ("#fb7185", "Hồng"),
+            ("#c084fc", "Tím"),
+            ("#fbbf24", "Vàng"),
+            ("#34d399", "Lục"),
+            ("#f8fafc", "Trắng"),
+        ];
         let active_preset_hex = COLOR_PRESETS
             .iter()
             .find(|p| p.id == state.config.color_preset)
             .map(|p| p.colors[0])
-            .unwrap_or("");
-        for hex in ["", "#38bdf8", "#fb7185", "#c084fc", "#fbbf24", "#34d399", "#f8fafc"] {
-            let sr = Rect::new(sx, card.y + 14.0, 24.0, 24.0);
+            .unwrap_or("#a855f7");
+        let (cur_name, cur_hex, cur_col) = if state.config.mascot_color.is_empty() {
+            ("Theo chủ đề", active_preset_hex, accent)
+        } else {
+            let found = swatches
+                .iter()
+                .find(|(h, _)| !h.is_empty() && h.eq_ignore_ascii_case(&state.config.mascot_color));
+            let name = found.map(|(_, n)| *n).unwrap_or("Tùy chỉnh");
+            let col = Rgba::from_hex(&state.config.mascot_color).unwrap_or(accent);
+            (name, state.config.mascot_color.as_str(), col)
+        };
+
+        let col_row_y = card.y + 52.0;
+        self.renderer.draw_text("Màu linh vật:", Rect::new(card.x + 14.0, col_row_y + 3.0, 86.0, 20.0), 11.2, 600, pal.muted, 0, false);
+        let badge_w = 198.0;
+        let badge_r = Rect::new(card.x + 98.0, col_row_y, badge_w, 24.0);
+        self.renderer.fill_round_rect(badge_r, 8.0, cur_col.with_alpha(if pal.light { 0.14 } else { 0.18 }));
+        self.renderer.stroke_round_rect(badge_r, 8.0, cur_col.with_alpha(0.55), 1.0);
+        self.renderer.fill_circle(badge_r.x + 12.0, badge_r.y + 12.0, 5.5, cur_col);
+        self.renderer.stroke_ellipse(badge_r.x + 12.0, badge_r.y + 12.0, 5.5, 5.5, pal.ink.with_alpha(0.35), 0.8);
+        self.renderer.draw_text(
+            &format!("{} ({})", cur_name, cur_hex.to_uppercase()),
+            Rect::new(badge_r.x + 23.0, badge_r.y + 2.0, badge_r.w - 28.0, 20.0),
+            10.5,
+            700,
+            pal.ink,
+            0,
+            false,
+        );
+
+        let sw_w = 46.0;
+        let mut sx = card.right() - (sw_w * swatches.len() as f32) - 10.0;
+        for (hex, label) in swatches {
+            let sr = Rect::new(sx, col_row_y - 4.0, sw_w, 44.0);
+            let cx = sr.x + sr.w * 0.5;
+            let cy = sr.y + 13.0;
             let col = if hex.is_empty() { accent } else { Rgba::from_hex(hex).unwrap() };
-            self.renderer.fill_circle(sr.x + 12.0, sr.y + 12.0, 9.5, col);
             let is_sel = if state.config.mascot_color.is_empty() {
-                (!hex.is_empty() && active_preset_hex.eq_ignore_ascii_case(hex)) || hex.is_empty()
+                hex.is_empty()
             } else {
-                state.config.mascot_color.eq_ignore_ascii_case(hex)
+                !hex.is_empty() && state.config.mascot_color.eq_ignore_ascii_case(hex)
             };
             if is_sel {
-                self.renderer.stroke_ellipse(sr.x + 12.0, sr.y + 12.0, 12.0, 12.0, pal.ink, 1.8);
+                self.renderer.stroke_ellipse(cx, cy, 12.2, 12.2, pal.ink, 1.8);
             }
+            self.renderer.fill_circle(cx, cy, 9.2, col);
+            if hex.is_empty() {
+                // Distinguish "Tự động" (follows theme) from solid purple swatch
+                self.renderer.draw_text("A", Rect::new(cx - 8.0, cy - 7.5, 16.0, 15.0), 9.5, 800, Rgba::new(0.05, 0.06, 0.09, 0.92), 1, false);
+            } else if hex.eq_ignore_ascii_case("#f8fafc") {
+                self.renderer.stroke_ellipse(cx, cy, 9.2, 9.2, pal.muted.with_alpha(0.45), 0.9);
+            }
+            self.renderer.draw_text(
+                label,
+                Rect::new(sr.x, sr.y + 27.0, sr.w, 15.0),
+                9.2,
+                if is_sel { 700 } else { 500 },
+                if is_sel { pal.ink } else { pal.muted },
+                1,
+                false,
+            );
             self.hits.push(SettingsHit { rect: sr, action: SettingsAction::SetMascotColor(hex.into()), cursor: CursorKind::Hand });
-            sx += 32.0;
+            sx += sw_w;
         }
 
-        self.renderer.draw_text(&format!("Cỡ linh vật: {}%", state.config.mascot_scale), Rect::new(card.x + 14.0, card.y + 56.0, 130.0, 24.0), 11.5, 600, pal.ink, 0, false);
-        self.pill(Rect::new(card.x + 150.0, card.y + 54.0, 46.0, 26.0), "−10", false, pal, accent, SettingsAction::AdjustMascotScale(-10));
-        self.pill(Rect::new(card.x + 202.0, card.y + 54.0, 46.0, 26.0), "+10", false, pal, accent, SettingsAction::AdjustMascotScale(10));
+        let ctrl_y = card.y + 106.0;
+        self.renderer.draw_text(&format!("Cỡ linh vật: {}%", state.config.mascot_scale), Rect::new(card.x + 14.0, ctrl_y + 2.0, 130.0, 24.0), 11.5, 600, pal.ink, 0, false);
+        self.pill(Rect::new(card.x + 150.0, ctrl_y, 46.0, 26.0), "−10", false, pal, accent, SettingsAction::AdjustMascotScale(-10));
+        self.pill(Rect::new(card.x + 202.0, ctrl_y, 46.0, 26.0), "+10", false, pal, accent, SettingsAction::AdjustMascotScale(10));
 
-        self.renderer.draw_text(&format!("Phát sáng Mẻ: {}%", state.config.mascot_glow), Rect::new(card.right() - 246.0, card.y + 56.0, 130.0, 24.0), 11.5, 600, pal.ink, 2, false);
-        self.pill(Rect::new(card.right() - 108.0, card.y + 54.0, 44.0, 26.0), "−20", false, pal, accent, SettingsAction::AdjustMascotGlow(-20));
-        self.pill(Rect::new(card.right() - 58.0, card.y + 54.0, 44.0, 26.0), "+20", false, pal, accent, SettingsAction::AdjustMascotGlow(20));
+        self.renderer.draw_text(&format!("Phát sáng Mẻ: {}%", state.config.mascot_glow), Rect::new(card.right() - 246.0, ctrl_y + 2.0, 130.0, 24.0), 11.5, 600, pal.ink, 2, false);
+        self.pill(Rect::new(card.right() - 108.0, ctrl_y, 44.0, 26.0), "−20", false, pal, accent, SettingsAction::AdjustMascotGlow(-20));
+        self.pill(Rect::new(card.right() - 58.0, ctrl_y, 44.0, 26.0), "+20", false, pal, accent, SettingsAction::AdjustMascotGlow(20));
 
-        y + 108.0
+        y + 158.0
     }
 
     // =========================================================================
@@ -1440,40 +1923,117 @@ impl SettingsWindow {
     }
 
     // =========================================================================
-    // SECTION 5: LOA, MIC & ÂM NỀN
+    // SECTION 5: LOA, MIC & ÂM NỀN (8 Chill Soundscapes + Custom .WAV Picker)
     // =========================================================================
     fn draw_audio_sound(&mut self, state: &AppState, area: Rect, mut y: f32, pal: &Palette, sky: Rgba) -> f32 {
-        self.renderer.draw_text("Loa, Micro & Âm nền tập trung", Rect::new(area.x, y, area.w, 26.0), 19.0, 700, pal.ink, 0, false);
-        y += 42.0;
+        self.renderer.draw_text("Loa, Micro & Âm nền thư giãn", Rect::new(area.x, y, area.w - 110.0, 26.0), 19.0, 700, pal.ink, 0, false);
+        let is_off = state.ambient_sound == AmbientSoundKind::Off;
+        self.pill(
+            Rect::new(area.right() - 104.0, y + 1.0, 104.0, 26.0),
+            if is_off { "Đang tắt" } else { "Tắt âm nền" },
+            !is_off,
+            pal,
+            Rgba::from_hex("#fb7185").unwrap(),
+            SettingsAction::SetAmbientSound(0),
+        );
+        self.renderer.draw_text(
+            "8 bản thu âm stereo chill thực tế 44.1 kHz (Moodist & Open Lofi) — hoặc chọn file .mp3 / .wav của bạn.",
+            Rect::new(area.x, y + 26.0, area.w, 18.0),
+            11.0,
+            400,
+            pal.muted,
+            0,
+            false,
+        );
+        y += 54.0;
 
-        let sc = Rect::new(area.x, y, area.w, 86.0);
-        self.draw_card(sc, 14.0, pal, None, false);
-        self.renderer.draw_text("Âm thanh nền tập trung (tổng hợp trực tiếp trong RAM, 0 file âm thanh ngoài)", Rect::new(sc.x + 14.0, sc.y + 10.0, sc.w - 28.0, 18.0), 12.0, 700, pal.ink, 0, false);
-        let bw = (sc.w - 56.0) / 5.0;
-        for (i, (idx, lbl, kind)) in [(0u8, "Tắt âm nền", AmbientSoundKind::Off), (1, "Tiếng Mưa", AmbientSoundKind::Rain), (2, "Gió nhẹ", AmbientSoundKind::Wind), (3, "Tập trung sâu", AmbientSoundKind::Focus), (4, "Lửa ấm", AmbientSoundKind::Fireplace)].into_iter().enumerate() {
-            self.pill(Rect::new(sc.x + 14.0 + (i as f32) * (bw + 7.0), sc.y + 40.0, bw, 32.0), lbl, state.ambient_sound == kind, pal, sky, SettingsAction::SetAmbientSound(idx));
+        // 4 x 2 sleek chill soundscape card grid (real studio stereo field recordings!)
+        let items: &[(u8, AmbientSoundKind, &str, &str, &str, &str)] = &[
+            (1, AmbientSoundKind::LofiChords, "music", "Hợp âm Lo-fi", "Empty Mind · Lo-fi study ấm dịu", "#a78bfa"),
+            (2, AmbientSoundKind::Rain, "droplet", "Mưa Đêm", "Mưa rơi cửa kính & tán lá thật", "#38bdf8"),
+            (3, AmbientSoundKind::Ocean, "cloud-sun", "Sóng Biển", "Sóng đại dương stereo êm đềm", "#2dd4bf"),
+            (4, AmbientSoundKind::Fireplace, "flame", "Lò Sưởi Ấm", "Củi lửa tí tách thu âm thực", "#fb923c"),
+            (5, AmbientSoundKind::NightForest, "moon", "Rừng Đêm", "Dế đêm yên bình & gió qua lá", "#34d399"),
+            (6, AmbientSoundKind::BrownNoise, "headphones", "Brown Noise", "Lọc trầm mượt · Tập trung sâu", "#94a3b8"),
+            (7, AmbientSoundKind::Cafe, "coffee", "Quán Cà Phê", "Không gian cafe thật & mưa hiên", "#fbbf24"),
+            (8, AmbientSoundKind::ThetaFocus, "sparkle", "Sóng Theta", "Chuông xoay Tây Tạng & sóng Theta", "#c084fc"),
+        ];
+        let gap = 10.0;
+        let cw = (area.w - gap) * 0.5;
+        let ch = 58.0;
+        for (i, &(idx, kind, ico, title, sub, hex)) in items.iter().enumerate() {
+            let r = i / 2;
+            let c = i % 2;
+            let cr = Rect::new(area.x + (c as f32) * (cw + gap), y + (r as f32) * (ch + gap), cw, ch);
+            let active = state.ambient_sound == kind;
+            let col = Rgba::from_hex(hex).unwrap_or(sky);
+            if active {
+                self.renderer.fill_round_rect(cr, 12.0, col.with_alpha(if pal.light { 0.14 } else { 0.16 }));
+                self.renderer.stroke_round_rect(cr, 12.0, col.with_alpha(0.68), 1.4);
+            } else {
+                self.draw_card(cr, 12.0, pal, None, true);
+            }
+            let ib = Rect::new(cr.x + 12.0, cr.y + 13.0, 32.0, 32.0);
+            self.renderer.fill_round_rect(ib, 9.0, col.with_alpha(if active { 0.28 } else { 0.14 }));
+            draw_icon(&self.renderer, ico, ib.x + 16.0, ib.y + 16.0, 15.0, col);
+            self.renderer.draw_text(title, Rect::new(ib.right() + 10.0, cr.y + 11.0, cw - 86.0, 18.0), 12.0, 700, pal.ink, 0, false);
+            self.renderer.draw_text(sub, Rect::new(ib.right() + 10.0, cr.y + 30.0, cw - 72.0, 16.0), 9.8, 400, pal.muted, 0, false);
+            if active {
+                self.renderer.fill_circle(cr.right() - 16.0, cr.y + 20.0, 4.0, col);
+            }
+            self.hits.push(SettingsHit {
+                rect: cr,
+                action: SettingsAction::SetAmbientSound(idx),
+                cursor: CursorKind::Hand,
+            });
         }
-        y += 98.0;
+        y += 4.0 * (ch + gap) + 4.0;
 
-        let info = Rect::new(area.x, y, area.w, 84.0);
-        self.draw_card(info, 14.0, pal, None, false);
+        // Custom user audio file (.wav) dashed dropzone card!
+        let custom_active = state.ambient_sound == AmbientSoundKind::Custom;
+        let has_custom = !state.config.custom_ambient_path.is_empty();
+        let custom_name = if has_custom {
+            std::path::Path::new(&state.config.custom_ambient_path)
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or("Tệp âm thanh của bạn")
+                .to_string()
+        } else {
+            "Chọn bất kỳ file .mp3 / .wav / .m4a chill yêu thích từ máy tính của bạn".to_string()
+        };
+        let cc = Rect::new(area.x, y, area.w, 60.0);
+        self.renderer.fill_round_rect(cc, 12.0, sky.with_alpha(if custom_active { 0.14 } else { 0.04 }));
+        self.renderer.stroke_dashed_round_rect(cc, 12.0, if custom_active { sky } else { pal.muted.with_alpha(0.50) }, 1.3);
+        let cib = Rect::new(cc.x + 12.0, cc.y + 14.0, 32.0, 32.0);
+        self.renderer.fill_round_rect(cib, 9.0, sky.with_alpha(0.18));
+        draw_icon(&self.renderer, "upload", cib.x + 16.0, cib.y + 16.0, 15.0, sky);
+        self.renderer.draw_text("Âm thanh riêng của bạn (.mp3 / .wav)", Rect::new(cib.right() + 10.0, cc.y + 11.0, cc.w - 176.0, 18.0), 12.0, 700, pal.ink, 0, false);
+        self.renderer.draw_text(&custom_name, Rect::new(cib.right() + 10.0, cc.y + 31.0, cc.w - 176.0, 16.0), 9.9, 400, pal.muted, 0, false);
+        if has_custom && !custom_active {
+            self.pill(Rect::new(cc.right() - 166.0, cc.y + 17.0, 56.0, 26.0), "Phát", true, pal, sky, SettingsAction::SetAmbientSound(9));
+        }
+        self.pill(Rect::new(cc.right() - 102.0, cc.y + 17.0, 90.0, 26.0), "Chọn file...", false, pal, sky, SettingsAction::PickCustomAmbientSound);
+        y += 72.0;
+
+        let info = Rect::new(area.x, y, area.w, 60.0);
+        self.draw_card(info, 12.0, pal, None, false);
         self.renderer.draw_text(
             &format!(
-                "Loa hệ thống: {}% ({})   ·   Micro: {}% ({})\nỨng dụng đang phát âm thanh WASAPI: {} phiên hoạt động. Bấm tab 'Âm thanh' trên Notch để kéo chỉnh nhanh từng app.",
+                "Loa hệ thống: {}% ({})   ·   Micro: {}% ({})   ·   WASAPI: {} phiên hoạt động",
                 (state.audio.master_volume * 100.0).round() as u32,
                 if state.audio.master_muted { "Đang tắt" } else { "Đang bật" },
                 (state.audio.mic_volume * 100.0).round() as u32,
                 if state.audio.mic_muted { "Đang tắt" } else { "Đang bật" },
                 state.audio.sessions.len()
             ),
-            info.inset(14.0, 16.0),
-            11.5,
+            Rect::new(info.x + 14.0, info.y + 20.0, info.w - 28.0, 20.0),
+            11.0,
             500,
             pal.muted,
             0,
-            true,
+            false,
         );
-        y + 96.0
+        y + 72.0
     }
 
     // =========================================================================
@@ -1593,7 +2153,8 @@ impl SettingsWindow {
     // =========================================================================
     fn draw_capture(&mut self, state: &AppState, area: Rect, mut y: f32, pal: &Palette, accent: Rgba, emerald: Rgba, rose: Rgba, sky: Rgba) -> f32 {
         self.renderer.draw_text("Quay & Chụp màn hình", Rect::new(area.x, y, area.w, 26.0), 19.0, 700, pal.ink, 0, false);
-        y += 38.0;
+        self.renderer.draw_text("Mỗi tính năng trong Studio đều tách riêng để mở nhanh và tùy chỉnh chi tiết.", Rect::new(area.x, y + 25.0, area.w, 16.0), 11.0, 400, pal.muted, 0, false);
+        y += 48.0;
 
         let gap = 8.0;
         let cw = (area.w - gap * 3.0) / 4.0;
@@ -1613,7 +2174,29 @@ impl SettingsWindow {
             self.renderer.draw_text(sub, Rect::new(cr.x + 4.0, cr.y + 46.0, cw - 8.0, 13.0), 9.5, 400, pal.muted, 1, false);
             self.hits.push(SettingsHit { rect: cr, action: act, cursor: CursorKind::Hand });
         }
-        y += 76.0;
+        y += 74.0;
+
+        // Clear Studio sub-feature hub cards so users can jump straight to QR Share, Teleprompter, or Audio Lens
+        let cw3 = (area.w - gap * 2.0) / 3.0;
+        let qr_sub = if state.lan_share.info.is_some() { "Đang phát Wi-Fi ●" } else { "Chọn file ra QR ngay" };
+        for (i, (ico, title, sub, col, act)) in [
+            ("qr", "Gửi ĐT (QR)", qr_sub, sky, SettingsAction::OpenStudioTab(2)),
+            ("file", "Máy nhắc chữ", "Chạy chữ mượt", accent, SettingsAction::OpenStudioTab(1)),
+            ("headphones", "Tua 60s Audio", "Lọc âm WASAPI", emerald, SettingsAction::OpenStudioTab(3)),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let cr = Rect::new(area.x + (i as f32) * (cw3 + gap), y, cw3, 52.0);
+            self.draw_card(cr, 12.0, pal, None, true);
+            let ib = Rect::new(cr.x + 10.0, cr.y + 11.0, 30.0, 30.0);
+            self.renderer.fill_round_rect(ib, 8.0, col.with_alpha(0.16));
+            draw_icon(&self.renderer, ico, ib.x + 15.0, ib.y + 15.0, 14.0, col);
+            self.renderer.draw_text(title, Rect::new(ib.right() + 10.0, cr.y + 9.0, cr.w - 58.0, 17.0), 11.5, 700, pal.ink, 0, false);
+            self.renderer.draw_text(sub, Rect::new(ib.right() + 10.0, cr.y + 27.0, cr.w - 58.0, 15.0), 9.6, 400, pal.muted, 0, false);
+            self.hits.push(SettingsHit { rect: cr, action: act, cursor: CursorKind::Hand });
+        }
+        y += 64.0;
 
         y = self.icon_toggle_row(y, area, "scan", sky, "Quay con trỏ chuột", "Hiển thị con trỏ chuột trong ảnh chụp và video xuất ra", state.config.capture_cursor, pal, accent, SettingsAction::ToggleCaptureCursor);
         y = self.icon_toggle_row(y, area, "layout", rose, "Khung đỏ báo vùng đang quay", "Chỉ hiện trên màn hình để dễ căn chỉnh, không xuất hiện trong video", state.config.capture_rec_border, pal, accent, SettingsAction::ToggleCaptureBorder);
@@ -1676,7 +2259,48 @@ impl SettingsWindow {
     // =========================================================================
     fn draw_system(&mut self, state: &AppState, area: Rect, mut y: f32, pal: &Palette, accent: Rgba, emerald: Rgba, amber: Rgba) -> f32 {
         self.renderer.draw_text("Bảo mật & Tối ưu Hiệu năng", Rect::new(area.x, y, area.w, 26.0), 19.0, 700, pal.ink, 0, false);
-        y += 42.0;
+        y += 40.0;
+
+        // Prominent 5-Language Display Switcher Card (VI / EN / JA / KO / ZH — Live Instant Switch)
+        let lang_card = Rect::new(area.x, y, area.w, 108.0);
+        self.draw_card(lang_card, 14.0, pal, None, false);
+        self.renderer.draw_text("Ngôn ngữ hiển thị", Rect::new(lang_card.x + 14.0, lang_card.y + 10.0, lang_card.w - 28.0, 18.0), 12.5, 700, pal.ink, 0, false);
+        self.renderer.draw_text("Chuyển đổi tức thì toàn bộ giao diện Notch, Cài đặt, Menu khay hệ thống & Trợ lý AI.", Rect::new(lang_card.x + 14.0, lang_card.y + 29.0, lang_card.w - 28.0, 16.0), 10.5, 400, pal.muted, 0, false);
+        let lg_gap = 8.0;
+        let lw = (lang_card.w - 28.0 - lg_gap * 4.0) / 5.0;
+        for (i, &lang) in AppLanguage::ALL.iter().enumerate() {
+            let br = Rect::new(lang_card.x + 14.0 + (i as f32) * (lw + lg_gap), lang_card.y + 52.0, lw, 44.0);
+            let sel = state.config.language == lang;
+            let hov = self.is_hovered(br);
+            self.renderer.fill_round_rect(
+                br,
+                10.0,
+                if sel {
+                    accent.with_alpha(if pal.light { 0.18 } else { 0.24 })
+                } else if hov {
+                    pal.pill_hover
+                } else {
+                    pal.pill_bg
+                },
+            );
+            self.renderer.stroke_round_rect(
+                br,
+                10.0,
+                if sel { accent } else if hov { accent.with_alpha(0.45) } else { pal.card_border },
+                if sel { 1.5 } else { 1.0 },
+            );
+            let badge = Rect::new(br.x + (br.w - 28.0) * 0.5, br.y + 6.0, 28.0, 16.0);
+            self.renderer.fill_round_rect(badge, 5.0, if sel { accent } else { pal.muted.with_alpha(0.22) });
+            self.renderer.draw_text(lang.code(), badge, 9.2, 800, if sel { pal.dark_ink } else { pal.ink }, 1, false);
+            self.renderer.draw_text(lang.native_name(), Rect::new(br.x + 2.0, br.y + 24.0, br.w - 4.0, 16.0), 10.2, if sel { 700 } else { 500 }, if sel || hov { pal.ink } else { pal.muted }, 1, false);
+            self.hits.push(SettingsHit {
+                rect: br,
+                action: SettingsAction::SetLanguage(lang),
+                cursor: CursorKind::Hand,
+            });
+        }
+        y += 120.0;
+
         y = self.icon_toggle_row(y, area, "bolt", emerald, "Khởi động cùng Windows", "Tự động mở MeNotch ngay khi bật máy tính (đăng ký Registry HKCU\\Run)", state.config.start_with_windows, pal, emerald, SettingsAction::ToggleStartup);
         y = self.icon_toggle_row(y, area, "sun", amber, "Ánh sáng ấm bảo vệ mắt (Night Light)", "Giảm ánh sáng xanh bằng bộ lọc gamma gốc Windows, tự khôi phục khi thoát", state.config.night_light_warm, pal, amber, SettingsAction::ToggleNightLight);
         y = self.icon_toggle_row(y, area, "layout", accent, "Nhường cạnh trên thông minh (Adaptive Edge-Yield)", "Tự thu thành sợi chỉ sáng khi mở trình duyệt/IDE, tự ẩn trong game toàn màn hình", state.config.auto_peek_on_other_app, pal, accent, SettingsAction::ToggleAutoPeek);
@@ -1701,35 +2325,78 @@ impl SettingsWindow {
         self.renderer.draw_text("MeNotch", Rect::new(b.right() + 14.0, hero.y + 16.0, 120.0, 24.0), 17.0, 700, pal.ink, 0, false);
         let ver = Rect::new(b.right() + 104.0, hero.y + 19.0, 96.0, 20.0);
         self.renderer.fill_round_rect(ver, 10.0, accent.with_alpha(0.18));
-        self.renderer.draw_text("v1.0.0 Rust", ver, 10.0, 700, accent, 1, false);
-        self.renderer.draw_text("Notch thông minh thuần Rust + Direct2D 1.1 · ~22–26 MB RAM · 0 MB WebView2 · 0 MB .NET", Rect::new(b.right() + 14.0, hero.y + 44.0, hero.w - 94.0, 20.0), 11.0, 400, pal.muted, 0, false);
-        y += 94.0;
+        self.renderer.draw_text("v1.1.0 Rust", ver, 10.0, 700, accent, 1, false);
+        self.renderer.draw_text("Notch thông minh thuần Rust + Direct2D 1.1 · ~19–26 MB RAM · 0 MB WebView2 · 0 MB .NET", Rect::new(b.right() + 14.0, hero.y + 44.0, hero.w - 94.0, 20.0), 11.0, 400, pal.muted, 0, false);
+        y += 96.0;
 
+        // Clear visual Shortcuts & Gestures cheatsheet with keycap pills!
+        self.renderer.draw_text("PHÍM TẮT TOÀN CỤC & THAO TÁC", Rect::new(area.x, y, area.w, 16.0), 9.6, 700, pal.muted, 0, false);
+        y += 20.0;
+
+        let rows: &[(&[&str], &str, &str)] = &[
+            (&["Ctrl", "Alt", "N"], "Mở rộng / Thu gọn Notch", "Gọi nhanh thanh Notch từ bất kỳ ứng dụng hoặc game nào"),
+            (&["Ctrl", "Alt", "M"], "Tắt / Bật Micro toàn cục", "Tắt mic khẩn cấp khi đang họp (hiện chấm đỏ trên Mẻ)"),
+            (&["Ctrl", "Alt", "S"], "Khiên tàng hình (Stealth)", "Ẩn Notch khỏi màn hình chia sẻ Zoom, Teams, Discord, OBS"),
+            (&["Esc"], "Đóng / Hủy thao tác", "Bỏ chọn ô nhập liệu, tắt hút màu hoặc thu gọn Notch"),
+            (&["Ctrl", "V"], "Dán nhanh văn bản / Key", "Dán nội dung Clipboard vào ô chat AI, lịch hoặc API Key"),
+            (&["Kéo chuột"], "Di chuyển & đổi kích thước", "Kéo viên thuốc ở chế độ Tự do · Kéo viền để chỉnh dài/rộng"),
+            (&["Cuộn chuột"], "Cuộn thanh Tab & danh sách", "Cuộn ngang các tab trên Notch hoặc cuộn tin nhắn / lời nhạc"),
+        ];
+        let row_h = 40.0;
+        let card_h = (rows.len() as f32) * row_h + 12.0;
+        let sc_card = Rect::new(area.x, y, area.w, card_h);
+        self.draw_card(sc_card, 14.0, pal, None, false);
+
+        for (i, &(keys, title, desc)) in rows.iter().enumerate() {
+            let ry = sc_card.y + 6.0 + (i as f32) * row_h;
+            if i > 0 {
+                self.renderer.draw_line(sc_card.x + 14.0, ry, sc_card.right() - 14.0, ry, pal.card_border, 1.0);
+            }
+            // Left crisp keycap pills (max width 152px so descriptions align strictly!)
+            let mut kx = sc_card.x + 14.0;
+            for (ki, k) in keys.iter().enumerate() {
+                if ki > 0 {
+                    self.renderer.draw_text("+", Rect::new(kx, ry + 9.0, 9.0, 22.0), 9.5, 600, pal.muted, 1, false);
+                    kx += 10.0;
+                }
+                let kw = (self.renderer.measure_text_width(k, 10.0, 700).ceil() + 14.0).max(28.0);
+                let kr = Rect::new(kx, ry + 9.0, kw, 22.0);
+                self.renderer.fill_round_rect(kr, 6.0, if pal.light { Rgba::new(0.06, 0.09, 0.16, 0.07) } else { pal.white.with_alpha(0.09) });
+                self.renderer.stroke_round_rect(kr, 6.0, if pal.light { Rgba::new(0.06, 0.09, 0.16, 0.18) } else { pal.white.with_alpha(0.20) }, 1.0);
+                self.renderer.draw_text(k, kr, 9.8, 700, pal.ink, 1, false);
+                kx += kw + 3.0;
+            }
+            // Clear title + subtitle columns
+            let tx = sc_card.x + 168.0;
+            let tw = (sc_card.right() - tx - 14.0).max(160.0);
+            self.renderer.draw_text(title, Rect::new(tx, ry + 4.0, tw, 17.0), 11.4, 700, pal.ink, 0, false);
+            self.renderer.draw_text(desc, Rect::new(tx, ry + 20.0, tw, 16.0), 9.9, 400, pal.muted, 0, false);
+        }
+        y += card_h + 16.0;
+
+        // 3 Equal Quick Links row below
+        self.renderer.draw_text("LIÊN KẾT & THƯ MỤC LƯU TRỮ", Rect::new(area.x, y, area.w, 16.0), 9.6, 700, pal.muted, 0, false);
+        y += 20.0;
         let gap = 10.0;
-        let cw = (area.w - gap) * 0.5;
+        let cw3 = (area.w - gap * 2.0) / 3.0;
         for (i, (title, sub, ico, col, act)) in [
-            ("Phím tắt toàn cục", "Ctrl+Alt+N (Mở/Thu) · Ctrl+Alt+M (Mic) · Ctrl+Alt+S (Khiên)", "key", sky, None),
-            ("Thư mục ảnh chụp", "Pictures\\MeNotch (PNG)", "camera", emerald, Some(SettingsAction::OpenPicturesDir)),
-            ("Thư mục video quay", "Videos\\MeNotch (MP4 H.264)", "video", accent, Some(SettingsAction::OpenVideosDir)),
-            ("Mã nguồn GitHub", "github.com/Maihuy211/MeNotch", "sparkle", emerald, Some(SettingsAction::OpenUrl("https://github.com/Maihuy211/MeNotch".into()))),
+            ("Thư mục ảnh chụp", "Pictures\\MeNotch · PNG", "camera", emerald, SettingsAction::OpenPicturesDir),
+            ("Thư mục video quay", "Videos\\MeNotch · MP4", "video", accent, SettingsAction::OpenVideosDir),
+            ("Mã nguồn GitHub", "Maihuy211/MeNotch · MIT", "sparkle", sky, SettingsAction::OpenUrl("https://github.com/Maihuy211/MeNotch".into())),
         ]
         .into_iter()
         .enumerate()
         {
-            let r = i / 2;
-            let c = i % 2;
-            let cr = Rect::new(area.x + (c as f32) * (cw + gap), y + (r as f32) * 74.0, cw, 64.0);
-            self.draw_card(cr, 12.0, pal, None, act.is_some());
-            let ib = Rect::new(cr.x + 12.0, cr.y + 17.0, 30.0, 30.0);
+            let cr = Rect::new(area.x + (i as f32) * (cw3 + gap), y, cw3, 62.0);
+            self.draw_card(cr, 12.0, pal, None, true);
+            let ib = Rect::new(cr.x + 12.0, cr.y + 16.0, 30.0, 30.0);
             self.renderer.fill_round_rect(ib, 8.0, col.with_alpha(0.16));
             draw_icon(&self.renderer, ico, ib.x + 15.0, ib.y + 15.0, 14.0, col);
-            self.renderer.draw_text(title, Rect::new(ib.right() + 10.0, cr.y + 12.0, cw - 66.0, 18.0), 12.0, 700, pal.ink, 0, false);
-            self.renderer.draw_text(sub, Rect::new(ib.right() + 10.0, cr.y + 32.0, cw - 66.0, 22.0), 10.0, 400, pal.muted, 0, false);
-            if let Some(a) = act {
-                self.hits.push(SettingsHit { rect: cr, action: a, cursor: CursorKind::Hand });
-            }
+            self.renderer.draw_text(title, Rect::new(ib.right() + 10.0, cr.y + 12.0, cw3 - 58.0, 18.0), 11.4, 700, pal.ink, 0, false);
+            self.renderer.draw_text(sub, Rect::new(ib.right() + 10.0, cr.y + 31.0, cw3 - 58.0, 18.0), 9.8, 400, pal.muted, 0, false);
+            self.hits.push(SettingsHit { rect: cr, action: act, cursor: CursorKind::Hand });
         }
-        y + 158.0
+        y + 78.0
     }
 
     pub fn audit_hits(&self) -> (usize, Vec<String>) {
@@ -1766,6 +2433,10 @@ impl SettingsWindow {
             for act in actions {
                 match act {
                 SettingsAction::SelectSection(s) => {
+                    if self.section != s {
+                        self.page_trans_dir = if (s as u8) > (self.section as u8) { 1.0 } else { -1.0 };
+                        self.page_trans_t = 0.0;
+                    }
                     self.section = s;
                     self.main_scroll = 0.0;
                     self.focused_field = None;
@@ -1775,8 +2446,21 @@ impl SettingsWindow {
                     set_dwm_dark_titlebar(self.hwnd, !l);
                     state.config.save();
                 }
+                SettingsAction::SetLanguage(lang) => {
+                    state.config.language = lang;
+                    state.config.save();
+                    let title_h = HSTRING::from(
+                        crate::i18n::translate(lang, "MeNotch — Trung tâm Cài đặt").as_ref(),
+                    );
+                    unsafe {
+                        let _ = SetWindowTextW(self.hwnd, &title_h);
+                    }
+                }
                 SettingsAction::SetNotchStyle(st) => {
                     state.config.notch_style = st;
+                    if st == NotchStyle::Classic && state.config.notch_anchor == NotchAnchor::Free {
+                        state.config.notch_anchor = NotchAnchor::Center;
+                    }
                     state.config.save();
                     state.peek_revealed = true;
                     state.expanded = true;
@@ -1809,6 +2493,8 @@ impl SettingsWindow {
                 SettingsAction::ToggleDynamicAura => { state.config.dynamic_album_aura = !state.config.dynamic_album_aura; state.config.save(); }
                 SettingsAction::SetNotchSize(sz) => {
                     state.config.notch_size = sz;
+                    state.config.notch_width_offset = 0;
+                    state.config.notch_height_offset = 0;
                     state.config.save();
                     state.expanded = true;
                     state.leave_deadline = Some(std::time::Instant::now() + std::time::Duration::from_secs(4));
@@ -1845,6 +2531,7 @@ impl SettingsWindow {
                 }
                 SettingsAction::SelectColor(id) => { state.config.sync_color_from_preset(&id); state.config.save(); }
                 SettingsAction::AdjustGlow(d) => { state.config.glow_intensity = (state.config.glow_intensity as i32 + d as i32).clamp(0, 100) as u8; state.config.save(); }
+                SettingsAction::SetGlowPercent(v) => { state.config.glow_intensity = v.clamp(0, 100); state.config.save(); }
                 SettingsAction::SetAppBackground(bg) => { state.config.app_background = bg; state.config.save(); }
                 SettingsAction::PickCustomWallpaper => {
                     if let Some(path) = pick_image_file_dialog(self.hwnd) {
@@ -1856,6 +2543,10 @@ impl SettingsWindow {
                 }
                 SettingsAction::AdjustBackgroundOpacity(d) => {
                     state.config.background_opacity = (state.config.background_opacity as i32 + d as i32).clamp(15, 85) as u8;
+                    state.config.save();
+                }
+                SettingsAction::SetBackgroundOpacityPercent(v) => {
+                    state.config.background_opacity = v.clamp(15, 85);
                     state.config.save();
                 }
                 SettingsAction::ApplyMascotPreset(id) => { apply_mascot_preset(&mut state.config, id); state.config.save(); }
@@ -1929,15 +2620,18 @@ impl SettingsWindow {
                     state.config.save();
                 }
                 SettingsAction::SetAmbientSound(idx) => {
-                    let kind = match idx {
-                        1 => AmbientSoundKind::Rain,
-                        2 => AmbientSoundKind::Wind,
-                        3 => AmbientSoundKind::Focus,
-                        4 => AmbientSoundKind::Fireplace,
-                        _ => AmbientSoundKind::Off,
-                    };
+                    let kind = AmbientSoundKind::from_u8(idx);
                     state.ambient_sound = kind;
-                    set_ambient_sound(kind);
+                    set_ambient_sound(kind, &state.config.custom_ambient_path);
+                }
+                SettingsAction::PickCustomAmbientSound => {
+                    if let Some(path) = pick_audio_file_dialog(self.hwnd) {
+                        state.config.custom_ambient_path = path.clone();
+                        state.config.save();
+                        state.ambient_sound = AmbientSoundKind::Custom;
+                        set_ambient_sound(AmbientSoundKind::Custom, &path);
+                        state.push_hud(crate::state::HudKind::Toast, "Đang phát âm thanh nền riêng", 1.0, false);
+                    }
                 }
                 SettingsAction::SelectAiModel(m) => { state.config.ai_model_id = m; state.config.save(); }
                 SettingsAction::FocusTextField(f) => {
@@ -1996,6 +2690,12 @@ impl SettingsWindow {
                 SettingsAction::SetCaptureFps(f) => { state.config.capture_fps = f; state.config.save(); }
                 SettingsAction::TriggerScreenshot => trig_shot = true,
                 SettingsAction::TriggerRecord => trig_rec = true,
+                SettingsAction::OpenStudioTab(sub) => {
+                    state.expanded = true;
+                    state.active_tab = "studio".into();
+                    state.studio_sub_tab = sub;
+                    state.leave_deadline = Some(std::time::Instant::now() + std::time::Duration::from_secs(6));
+                }
                 SettingsAction::OpenPicturesDir => open_folder(&pictures_dir()),
                 SettingsAction::OpenVideosDir => open_folder(&videos_dir()),
                 SettingsAction::ToggleAutoPeek => { state.config.auto_peek_on_other_app = !state.config.auto_peek_on_other_app; state.config.save(); }
@@ -2019,6 +2719,7 @@ impl SettingsWindow {
                     }
                 }
                 SettingsAction::OpenUrl(u) => open_external_url(&u),
+                SettingsAction::SideScrollbar => {}
                 SettingsAction::ExitApp => unsafe { let _ = DestroyWindow(main_hwnd); },
                 }
             }
@@ -2068,6 +2769,34 @@ unsafe extern "system" fn settings_wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp
             win.mouse_x = lx;
             win.mouse_y = ly;
 
+            // Smooth real-time dragging for Sidebar vertical scrollbar!
+            if let Some((grab_off_y, thumb_h, track_y, track_h)) = win.side_bar_drag {
+                let travel = (track_h - thumb_h).max(1.0);
+                let next_y = (ly - track_y - grab_off_y).clamp(0.0, travel);
+                let old_scroll = win.side_scroll;
+                win.side_scroll = (next_y / travel) * win.side_max_scroll;
+                win.nav_pill_y -= win.side_scroll - old_scroll;
+                win.cursor = CursorKind::Hand;
+                win.dirty = true;
+                notify_main(win);
+                return LRESULT(0);
+            }
+
+            // Smooth real-time dragging for Settings sliders (Glow intensity & App background opacity!)
+            if let Some((kind, tx, tw)) = win.active_slider_drag {
+                let frac = ((lx - tx) / tw.max(1.0)).clamp(0.0, 1.0);
+                let act = if kind == 0 {
+                    SettingsAction::SetGlowPercent((frac * 100.0).round() as u8)
+                } else {
+                    SettingsAction::SetBackgroundOpacityPercent((15.0 + frac * 70.0).round() as u8)
+                };
+                win.pending_actions.push(act);
+                win.cursor = CursorKind::Hand;
+                win.dirty = true;
+                notify_main(win);
+                return LRESULT(0);
+            }
+
             let hit_idx = win.hits.iter().rposition(|h| h.rect.contains(lx, ly));
             win.cursor = hit_idx.map(|i| win.hits[i].cursor).unwrap_or(CursorKind::Arrow);
 
@@ -2089,7 +2818,9 @@ unsafe extern "system" fn settings_wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp
             let delta = ((wp.0 >> 16) & 0xFFFF) as u16 as i16;
             let step = (delta as f32 / 120.0) * 54.0;
             if win.mouse_x < SIDEBAR_W {
+                let old_scroll = win.side_scroll;
                 win.side_scroll = (win.side_scroll - step).clamp(0.0, win.side_max_scroll);
+                win.nav_pill_y -= win.side_scroll - old_scroll;
             } else {
                 win.main_scroll = (win.main_scroll - step).clamp(0.0, win.main_max_scroll);
             }
@@ -2112,19 +2843,76 @@ unsafe extern "system" fn settings_wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp
             let lx = ((lp.0 as i32 & 0xFFFF) as i16 as f32) / win.dpi_scale;
             let ly = (((lp.0 as i32 >> 16) & 0xFFFF) as i16 as f32) / win.dpi_scale;
             if let Some(hit) = win.hits.iter().rev().find(|h| h.rect.contains(lx, ly)) {
-                if let SettingsAction::FocusTextField(ref f) = hit.action {
-                    // Focus immediately so rapid Ctrl+V / typing NEVER drops!
-                    win.focused_field = Some(f.clone());
-                } else {
-                    win.focused_field = None;
+                match hit.action {
+                    SettingsAction::SetGlowPercent(_) => {
+                        let tx = hit.rect.x + 6.0;
+                        let tw = (hit.rect.w - 12.0).max(1.0);
+                        let frac = ((lx - tx) / tw).clamp(0.0, 1.0);
+                        win.active_slider_drag = Some((0, tx, tw));
+                        win.focused_field = None;
+                        win.pending_actions.push(SettingsAction::SetGlowPercent((frac * 100.0).round() as u8));
+                        SetCapture(hwnd);
+                    }
+                    SettingsAction::SetBackgroundOpacityPercent(_) => {
+                        let tx = hit.rect.x + 6.0;
+                        let tw = (hit.rect.w - 12.0).max(1.0);
+                        let frac = ((lx - tx) / tw).clamp(0.0, 1.0);
+                        win.active_slider_drag = Some((1, tx, tw));
+                        win.focused_field = None;
+                        win.pending_actions.push(SettingsAction::SetBackgroundOpacityPercent((15.0 + frac * 70.0).round() as u8));
+                        SetCapture(hwnd);
+                    }
+                    SettingsAction::SideScrollbar => {
+                        let track_y = hit.rect.y;
+                        let track_h = hit.rect.h.max(1.0);
+                        let total_h = (track_h + 12.0 + win.side_max_scroll).max(1.0);
+                        let thumb_ratio = ((track_h + 12.0) / total_h).clamp(0.22, 0.85);
+                        let thumb_h = (track_h * thumb_ratio).max(28.0);
+                        let travel = (track_h - thumb_h).max(1.0);
+                        let cur_thumb_y = if win.side_max_scroll > 0.0 {
+                            (win.side_scroll / win.side_max_scroll).clamp(0.0, 1.0) * travel
+                        } else {
+                            0.0
+                        };
+                        let click_y = ly - track_y;
+                        let grab_off_y = if click_y >= cur_thumb_y && click_y <= cur_thumb_y + thumb_h {
+                            click_y - cur_thumb_y
+                        } else {
+                            let g = thumb_h * 0.5;
+                            let next_y = (click_y - g).clamp(0.0, travel);
+                            let old_scroll = win.side_scroll;
+                            win.side_scroll = (next_y / travel) * win.side_max_scroll;
+                            win.nav_pill_y -= win.side_scroll - old_scroll;
+                            g
+                        };
+                        win.side_bar_drag = Some((grab_off_y, thumb_h, track_y, track_h));
+                        win.focused_field = None;
+                        SetCapture(hwnd);
+                    }
+                    SettingsAction::FocusTextField(ref f) => {
+                        // Focus immediately so rapid Ctrl+V / typing NEVER drops!
+                        win.focused_field = Some(f.clone());
+                        win.pending_actions.push(hit.action.clone());
+                    }
+                    _ => {
+                        win.focused_field = None;
+                        win.pending_actions.push(hit.action.clone());
+                    }
                 }
-                win.pending_actions.push(hit.action.clone());
                 win.dirty = true;
             } else {
                 win.focused_field = None;
                 win.dirty = true;
             }
             notify_main(win);
+            LRESULT(0)
+        }
+        WM_LBUTTONUP => {
+            if win.active_slider_drag.take().is_some() || win.side_bar_drag.take().is_some() {
+                let _ = ReleaseCapture();
+                win.dirty = true;
+                notify_main(win);
+            }
             LRESULT(0)
         }
         WM_KEYDOWN => {

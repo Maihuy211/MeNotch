@@ -2,6 +2,7 @@
 #![allow(dead_code)]
 
 mod config;
+mod i18n;
 mod physics;
 mod render;
 mod services;
@@ -34,24 +35,28 @@ use services::lyrics::{LyricLine, LyricsData, LyricsRequest, LyricsService};
 use services::notifications::{NotchNotification, NotifCommand, NotificationService};
 use services::secrets::OtpEntry;
 use services::smtc::{MediaCommand, SmtcService};
-use services::sound::{play_notification_chime, set_ambient_sound, AmbientSoundKind};
+use services::snip_studio::{run_snip_studio_overlay, SnipOutcome};
+use services::sound::{play_alarm_sound, play_notification_chime, set_ambient_sound, AmbientSoundKind};
 use services::system_stats::{StatsCommand, SystemStatsService};
 use services::tasks::{TaskItem, TtlScratchItem};
-use services::utilities::{inspect_link_redirects, run_screen_ocr, sample_cursor_color};
+use services::utilities::{inspect_link_redirects, run_eyedropper_overlay, PickedColor};
 use services::weather::{WeatherService, WeatherSnapshot};
 use settings_window::{SettingsSection, SettingsWindow};
 use state::{
     AppState, BarDrag, HudKind, InputFieldId, ResizeDrag, ResizeEdge, SliderDrag, SliderKind,
-    StripDrag,
+    StripDrag, WindowDrag,
 };
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use win32::{
-    apply_window_input_shape, focus_process_window, is_startup_enabled, lock_workstation,
-    open_external_url, position_notch_window, query_edge_yield_state, register_global_hotkeys,
-    set_night_light_warm, set_stealth_shield, unregister_global_hotkeys, TrayIcon,
+    apply_window_input_shape, focus_notch_for_typing, focus_process_window, is_startup_enabled,
+    launch_app_command, lock_workstation, open_external_url, pick_any_file_dialog,
+    pick_audio_file_dialog, position_notch_window, position_notch_window_free,
+    query_edge_yield_state, register_global_hotkeys, restore_notch_noactivate,
+    set_night_light_warm, set_stealth_shield, unregister_global_hotkeys, window_and_cursor_pos,
+    TrayIcon,
     WindowInputShape, HK_TOGGLE_MIC, HK_TOGGLE_NOTCH, HK_TOGGLE_STEALTH, MENU_EXIT,
     MENU_OPEN_SETTINGS, MENU_RESET_SIZE, MENU_TOGGLE_EXPAND, MENU_TOGGLE_PIN, MENU_TOGGLE_STYLE,
 };
@@ -76,7 +81,7 @@ use windows::Win32::UI::Shell::{DragAcceptFiles, DragFinish, DragQueryFileW, HDR
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetCursorPos, GetMessageW,
     GetSystemMetrics, GetWindowLongPtrW, KillTimer, LoadCursorW, PostMessageW, PostQuitMessage,
-    RegisterClassW, SetCursor, SetForegroundWindow, SetTimer, SetWindowLongPtrW, ShowWindow,
+    RegisterClassW, SetCursor, SetTimer, SetWindowLongPtrW, ShowWindow,
     TranslateMessage, CS_DBLCLKS, GWLP_USERDATA, HTCLIENT, HTTRANSPARENT, IDC_ARROW, IDC_HAND,
     IDC_IBEAM, IDC_SIZENESW, IDC_SIZENS, IDC_SIZENWSE, IDC_SIZEWE, MSG, SM_CXSCREEN, SW_HIDE,
     SW_SHOWNOACTIVATE, WM_APP, WM_CHAR, WM_CLIPBOARDUPDATE, WM_COMMAND, WM_DESTROY, WM_DROPFILES,
@@ -95,8 +100,9 @@ const TIMER_FRAME: usize = 1;
 const TIMER_IDLE_POLL: usize = 2;
 
 enum AsyncTaskResult {
-    Ocr(Result<String, String>),
+    SnipDone(SnipOutcome),
     LinkInspect(Result<Vec<String>, String>),
+    ColorPicked(Option<PickedColor>),
 }
 
 struct AppRuntime {
@@ -189,6 +195,7 @@ impl AppRuntime {
         if let Ok(mut w) = SettingsWindow::open(
             section,
             self.state.config.settings_light_theme,
+            self.state.config.language,
             self.hwnd,
             WM_APP_SETTINGS_WAKE,
         ) {
@@ -209,7 +216,22 @@ impl AppRuntime {
                 }
                 if self.state.config.notch_anchor != self.last_anchor {
                     self.last_anchor = self.state.config.notch_anchor;
-                    position_notch_window(self.hwnd, CANVAS_W, CANVAS_H, self.dpi_scale, self.last_anchor);
+                    if self.state.config.is_free_floating() {
+                        let (cx, cy) = position_notch_window_free(
+                            self.hwnd,
+                            CANVAS_W,
+                            CANVAS_H,
+                            self.dpi_scale,
+                            self.state.config.free_pos_x,
+                            self.state.config.free_pos_y,
+                        );
+                        self.state.config.free_pos_x = cx;
+                        self.state.config.free_pos_y = cy;
+                        self.state.config.save();
+                        self.state.peek_revealed = true;
+                    } else {
+                        position_notch_window(self.hwnd, CANVAS_W, CANVAS_H, self.dpi_scale, self.last_anchor);
+                    }
                 }
                 win.render(&self.state, None);
                 self.dirty = true;
@@ -248,6 +270,33 @@ impl AppRuntime {
             }
         }
         self.dirty = true;
+    }
+
+    fn launch_snip_studio(&mut self, default_ocr: bool) {
+        if self.state.snip_active || self.state.eyedropper_active {
+            return;
+        }
+        self.state.snip_active = true;
+        self.state.ocr_busy = default_ocr;
+        unsafe {
+            let _ = ShowWindow(self.hwnd, SW_HIDE);
+        }
+        let tx = self.async_tx.clone();
+        let hwnd_raw = self.hwnd.0 as isize;
+        let lang = self.state.config.language;
+        thread::spawn(move || {
+            thread::sleep(Duration::from_millis(55));
+            let out = run_snip_studio_overlay(lang, default_ocr);
+            let _ = tx.send(AsyncTaskResult::SnipDone(out));
+            unsafe {
+                let _ = PostMessageW(
+                    HWND(hwnd_raw as *mut _),
+                    WM_APP_SERVICE_UPDATE,
+                    None,
+                    None,
+                );
+            }
+        });
     }
 
     fn poll_services(&mut self) {
@@ -476,12 +525,88 @@ impl AppRuntime {
         }
         while let Ok(res) = self.async_rx.try_recv() {
             match res {
-                AsyncTaskResult::Ocr(r) => {
+                AsyncTaskResult::SnipDone(out) => {
+                    self.state.snip_active = false;
                     self.state.ocr_busy = false;
-                    self.state.ocr_result = Some(r);
+                    unsafe {
+                        let _ = ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
+                    }
+                    match out {
+                        SnipOutcome::Cancelled => {}
+                        SnipOutcome::OcrResult(res) => {
+                            self.state.expanded = true;
+                            self.state.active_tab = "utilities".into();
+                            self.state.util_show_ocr_bar = true;
+                            if let Ok(ref txt) = res {
+                                self.state.clipboard_guard.ignore_next_text = Some(txt.clone());
+                                write_clipboard_text(self.hwnd, txt);
+                                self.state.push_hud(
+                                    HudKind::Toast,
+                                    "Đã quét & chép chữ OCR",
+                                    1.0,
+                                    false,
+                                );
+                            } else if let Err(ref e) = res {
+                                self.state.push_hud(HudKind::Toast, e.clone(), 0.0, true);
+                            }
+                            self.state.ocr_result = Some(res);
+                        }
+                        SnipOutcome::CopiedImage { width, height } => {
+                            self.state.push_hud(
+                                HudKind::Toast,
+                                format!("Đã chép ảnh {width}×{height} vào Clipboard"),
+                                1.0,
+                                false,
+                            );
+                        }
+                        SnipOutcome::SavedPng(item) => {
+                            self.state
+                                .shelf_files
+                                .insert(0, make_shelf_item(item.file_path.clone()));
+                            self.state.recent_captures.insert(0, item.clone());
+                            self.state.recent_captures.truncate(10);
+                            self.state.capture_toast =
+                                Some((item, Instant::now() + Duration::from_secs(7)));
+                            if self.state.config.notification_sound_enabled {
+                                play_notification_chime(false);
+                            }
+                            self.state.push_hud(
+                                HudKind::Toast,
+                                "Đã lưu ảnh cắt PNG",
+                                1.0,
+                                false,
+                            );
+                        }
+                        SnipOutcome::Error(e) => {
+                            self.state.push_hud(HudKind::Toast, e, 0.0, true);
+                        }
+                    }
+                    self.request_render();
                 }
                 AsyncTaskResult::LinkInspect(r) => {
                     self.state.link_triage_result = Some(r);
+                }
+                AsyncTaskResult::ColorPicked(picked) => {
+                    self.state.eyedropper_active = false;
+                    unsafe {
+                        let _ = ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
+                    }
+                    self.state.expanded = true;
+                    self.state.active_tab = "utilities".into();
+                    if let Some(c) = picked {
+                        self.state.util_show_ocr_bar = false;
+                        self.state.prod.add_saved_color(&c.hex, c.r, c.g, c.b);
+                        self.state.clipboard_guard.ignore_next_text = Some(c.hex.clone());
+                        write_clipboard_text(self.hwnd, &c.hex);
+                        self.state.push_hud(
+                            HudKind::Toast,
+                            &format!("Đã lưu & chép {}", c.hex),
+                            1.0,
+                            false,
+                        );
+                        self.state.picked_color = Some(c);
+                    }
+                    self.request_render();
                 }
             }
             self.dirty = true;
@@ -566,7 +691,7 @@ impl AppRuntime {
             self.state.eq_phase = (self.state.eq_phase + dt) % (std::f32::consts::TAU * 100.0);
             if now.duration_since(self.state.task_alarm_last_ring) >= Duration::from_secs(4) {
                 self.state.task_alarm_last_ring = now;
-                play_notification_chime(true);
+                play_alarm_sound(self.state.config.alarm_sound_kind, &self.state.config.custom_alarm_path);
                 let _ = alarm;
             }
             self.dirty = true;
@@ -593,7 +718,7 @@ impl AppRuntime {
                 if self.state.expanded && !self.state.pinned_open {
                     self.state.expanded = false;
                 }
-                play_notification_chime(true);
+                play_alarm_sound(self.state.config.alarm_sound_kind, &self.state.config.custom_alarm_path);
                 self.push_system_alert(
                     &format!("sys:task_{due_str}"),
                     "Nhắc việc đúng giờ",
@@ -610,14 +735,6 @@ impl AppRuntime {
         if self.state.expanded && self.state.active_tab == "studio" && self.state.studio_sub_tab == 1 && self.state.prompter_playing {
             self.state.prompter_scroll = (self.state.prompter_scroll + self.state.prompter_speed * dt) % 340.0;
             self.dirty = true;
-        }
-
-        // Live Eyedropper color sampling
-        if self.state.eyedropper_active {
-            if let Some(c) = sample_cursor_color() {
-                self.state.picked_color = Some(c);
-                self.dirty = true;
-            }
         }
 
         // Text caret blink
@@ -710,7 +827,14 @@ impl AppRuntime {
                         Rect::new(shell.x, 0.0, shell.w, shell.bottom())
                     };
                     let on_exact_pill = !mouse_btn_down && exact_pill_zone.contains(lx, ly);
-                    if on_exact_pill {
+                    if self.state.config.is_free_floating() || self.state.active_window_drag.is_some() {
+                        // In Free-floating pill mode: NEVER auto-expand on hover or shrink to sliver!
+                        // User can smoothly grab & drag the capsule pill anywhere; quick click expands.
+                        if self.state.peek_hover_since.is_some() {
+                            self.state.peek_hover_since = None;
+                            self.dirty = true;
+                        }
+                    } else if on_exact_pill {
                         if let Some(since) = self.state.peek_hover_since {
                             if !self.state.is_recording
                                 && !self.state.has_capture_toast()
@@ -810,7 +934,34 @@ impl AppRuntime {
 
         self.springs.step(dt, animate_ambient);
 
+        // Smooth 60-120fps NavBar gliding pill & page slide/fade transition!
+        let mut ui_motion_active = false;
+        if self.state.nav_pill_init {
+            let k = 1.0 - (-20.0 * dt).exp();
+            let dx = self.state.nav_pill_target_x - self.state.nav_pill_x;
+            let dw = self.state.nav_pill_target_w - self.state.nav_pill_w;
+            if dx.abs() > 0.25 || dw.abs() > 0.25 {
+                self.state.nav_pill_x += dx * k;
+                self.state.nav_pill_w += dw * k;
+                ui_motion_active = true;
+            } else {
+                self.state.nav_pill_x = self.state.nav_pill_target_x;
+                self.state.nav_pill_w = self.state.nav_pill_target_w;
+            }
+        }
+        if self.state.page_trans_t < 1.0 {
+            self.state.page_trans_t = (self.state.page_trans_t + dt * 5.2).min(1.0);
+            ui_motion_active = true;
+        }
+        if let Some(ref mut sw) = self.settings_win {
+            if !sw.closed && sw.step_animation(&self.state, dt) {
+                sw.render(&self.state, None);
+                ui_motion_active = true;
+            }
+        }
+
         let needs_continuous = animate_ambient
+            || ui_motion_active
             || self.state.active_task_alarm.is_some()
             || !self.springs.is_geometry_settled()
             || cursor_tracking_active
@@ -835,6 +986,7 @@ impl AppRuntime {
 
     fn sync_input_shape(&mut self) {
         let dragging = self.state.active_resize.is_some()
+            || self.state.active_window_drag.is_some()
             || self.state.nav_bar_drag.is_some()
             || self.state.nav_strip_drag.is_some()
             || self.state.active_slider.is_some();
@@ -940,6 +1092,7 @@ impl AppRuntime {
                 provider: model.provider.into(),
                 api_key,
                 history,
+                language: self.state.config.language,
             });
         }
         self.request_render();
@@ -996,6 +1149,13 @@ impl AppRuntime {
             HitAction::SelectTab(id) => {
                 if self.state.suppress_tab_click_until.is_some_and(|t| Instant::now() < t) {
                     return;
+                }
+                if id != self.state.active_tab {
+                    let vis = self.state.visible_tabs();
+                    let old_i = vis.iter().position(|t| t.id == self.state.active_tab).unwrap_or(0);
+                    let new_i = vis.iter().position(|t| t.id == id).unwrap_or(0);
+                    self.state.page_trans_dir = if new_i >= old_i { 1.0 } else { -1.0 };
+                    self.state.page_trans_t = 0.0;
                 }
                 if id == "notifications" {
                     for n in &mut self.state.notifications {
@@ -1070,6 +1230,11 @@ impl AppRuntime {
             }
             HitAction::ToggleNotchStyle(floating) => {
                 self.state.config.notch_style = if floating { NotchStyle::Floating } else { NotchStyle::Classic };
+                if !floating && self.state.config.notch_anchor == NotchAnchor::Free {
+                    self.state.config.notch_anchor = NotchAnchor::Center;
+                    self.last_anchor = NotchAnchor::Center;
+                    position_notch_window(self.hwnd, CANVAS_W, CANVAS_H, self.dpi_scale, NotchAnchor::Center);
+                }
                 self.state.config.save();
             }
             HitAction::ToggleGlassSurface => {
@@ -1145,7 +1310,7 @@ impl AppRuntime {
             HitAction::FocusInput(field) => {
                 self.state.focused_input = Some(field);
                 self.state.caret_blink_t = 0.0;
-                unsafe { let _ = SetForegroundWindow(self.hwnd); }
+                focus_notch_for_typing(self.hwnd);
             }
             HitAction::AiToggleModelPicker => {
                 self.state.ai_model_picker_open = !self.state.ai_model_picker_open;
@@ -1158,7 +1323,7 @@ impl AppRuntime {
             HitAction::AiQuickPrompt(text) => {
                 self.state.input_buffers.insert(InputFieldId::AiChat, text);
                 self.state.focused_input = Some(InputFieldId::AiChat);
-                unsafe { let _ = SetForegroundWindow(self.hwnd); }
+                focus_notch_for_typing(self.hwnd);
             }
             HitAction::AiToggleHistory => self.state.ai_history_open = !self.state.ai_history_open,
             HitAction::AiNewThread => {
@@ -1302,25 +1467,114 @@ impl AppRuntime {
             }
             HitAction::TaskTimeTogglePicker => {
                 self.state.task_time_picker_open = !self.state.task_time_picker_open;
+                self.state.task_time_active_part = None;
+                self.state.task_time_digit_buf.clear();
                 if self.state.task_time_picker_open {
+                    if self.state.focused_input.as_ref() == Some(&InputFieldId::TaskTime) {
+                        self.state.focused_input = None;
+                    }
+                    // Initialize from current local time when opening with unset `--:--:--`
                     if self.state.input_text(&InputFieldId::TaskTime).trim().is_empty() {
                         let n = chrono::Local::now();
                         let def = crate::services::tasks::format_hhmmss(
                             chrono::Timelike::hour(&n),
                             chrono::Timelike::minute(&n),
-                            chrono::Timelike::second(&n),
+                            0,
                         );
                         self.state.input_buffers.insert(InputFieldId::TaskTime, def);
                     }
-                    self.state.focused_input = Some(InputFieldId::TaskTime);
                 } else if self.state.focused_input.as_ref() == Some(&InputFieldId::TaskTime) {
                     self.state.focused_input = None;
                 }
+            }
+            HitAction::TaskTimeFocusPart(part) => {
+                self.state.focused_input = None;
+                self.state.task_time_active_part = Some(part.min(2));
+                self.state.task_time_digit_buf.clear();
+                focus_notch_for_typing(self.hwnd);
+            }
+            HitAction::TaskAlarmCycleSound => {
+                let has_custom = !self.state.config.custom_alarm_path.trim().is_empty()
+                    && std::path::Path::new(&self.state.config.custom_alarm_path).is_file();
+                let max_kinds = if has_custom { 5 } else { 4 };
+                self.state.config.alarm_sound_kind = (self.state.config.alarm_sound_kind + 1) % max_kinds;
+                self.state.config.save();
+                play_alarm_sound(self.state.config.alarm_sound_kind, &self.state.config.custom_alarm_path);
+                let lbl = crate::services::sound::alarm_kind_label(self.state.config.alarm_sound_kind);
+                self.state.push_hud(HudKind::Toast, format!("Chuông báo: {lbl}"), 1.0, false);
+            }
+            HitAction::TaskAlarmPickCustomSound => {
+                focus_notch_for_typing(self.hwnd);
+                let picked = pick_audio_file_dialog(self.hwnd);
+                restore_notch_noactivate(self.hwnd);
+                self.state.expanded = true;
+                self.state.leave_deadline = None;
+                if let Some(p) = picked {
+                    self.state.config.custom_alarm_path = p.clone();
+                    self.state.config.alarm_sound_kind = 4;
+                    self.state.config.save();
+                    play_alarm_sound(4, &p);
+                    let fname = std::path::Path::new(&p)
+                        .file_name()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or("Âm thanh tùy chọn");
+                    self.state.push_hud(HudKind::Toast, format!("Đã cài chuông: {fname}"), 1.0, false);
+                }
+            }
+            HitAction::TaskTimeStep(part, delta) => {
+                let raw = self.state.input_text(&InputFieldId::TaskTime).to_string();
+                let (h24, m, s) = crate::services::tasks::parse_hhmmss(&raw).unwrap_or_else(|| {
+                    let n = chrono::Local::now();
+                    (
+                        chrono::Timelike::hour(&n),
+                        chrono::Timelike::minute(&n),
+                        0,
+                    )
+                });
+                let (mut h12, is_pm) = crate::services::tasks::to_12h(h24);
+                let mut nm = m;
+                let mut ns = s;
+                match part {
+                    0 => {
+                        let next_idx = ((h12 as i32 - 1) + delta).rem_euclid(12);
+                        h12 = (next_idx + 1) as u32;
+                    }
+                    1 => {
+                        nm = (m as i32 + delta).rem_euclid(60) as u32;
+                    }
+                    _ => {
+                        ns = (s as i32 + delta).rem_euclid(60) as u32;
+                    }
+                }
+                let nh24 = crate::services::tasks::from_12h(h12, is_pm);
+                self.state.input_buffers.insert(
+                    InputFieldId::TaskTime,
+                    crate::services::tasks::format_hhmmss(nh24, nm, ns),
+                );
+            }
+            HitAction::TaskTimeSetAmPm(want_pm) => {
+                let raw = self.state.input_text(&InputFieldId::TaskTime).to_string();
+                let (h24, m, s) = crate::services::tasks::parse_hhmmss(&raw).unwrap_or_else(|| {
+                    let n = chrono::Local::now();
+                    (
+                        chrono::Timelike::hour(&n),
+                        chrono::Timelike::minute(&n),
+                        0,
+                    )
+                });
+                let (h12, _) = crate::services::tasks::to_12h(h24);
+                let nh24 = crate::services::tasks::from_12h(h12, want_pm);
+                self.state.input_buffers.insert(
+                    InputFieldId::TaskTime,
+                    crate::services::tasks::format_hhmmss(nh24, m, s),
+                );
             }
             HitAction::TaskTimeAdjust(_) | HitAction::TaskTimePreset(_, _) => {}
             HitAction::TaskTimeClear => {
                 self.state.input_buffers.remove(&InputFieldId::TaskTime);
                 self.state.task_time_picker_open = false;
+                self.state.task_time_active_part = None;
+                self.state.task_time_digit_buf.clear();
                 if self.state.focused_input.as_ref() == Some(&InputFieldId::TaskTime) {
                     self.state.focused_input = None;
                 }
@@ -1390,15 +1644,9 @@ impl AppRuntime {
                 self.state.quick_timer_remaining_secs = 0;
             }
             HitAction::SetAmbientSound(idx) => {
-                let kind = match idx {
-                    1 => AmbientSoundKind::Rain,
-                    2 => AmbientSoundKind::Wind,
-                    3 => AmbientSoundKind::Focus,
-                    4 => AmbientSoundKind::Fireplace,
-                    _ => AmbientSoundKind::Off,
-                };
+                let kind = AmbientSoundKind::from_u8(idx);
                 self.state.ambient_sound = kind;
-                set_ambient_sound(kind);
+                set_ambient_sound(kind, &self.state.config.custom_ambient_path);
             }
             HitAction::ToggleNightLight => {
                 self.state.config.night_light_warm = !self.state.config.night_light_warm;
@@ -1407,7 +1655,7 @@ impl AppRuntime {
             }
             HitAction::OpenMsSettings(uri) => open_external_url(&uri),
             HitAction::LockWorkstation => lock_workstation(),
-            HitAction::LaunchCommand(cmd) => open_external_url(&cmd),
+            HitAction::LaunchCommand(cmd) => launch_app_command(&cmd),
             HitAction::ShelfSubTab(t) => { self.state.shelf_sub_tab = t; self.state.list_scroll = 0.0; }
             HitAction::ShelfClearAll => {
                 if self.state.shelf_sub_tab == 0 {
@@ -1434,7 +1682,12 @@ impl AppRuntime {
                 if let Some(c) = self.state.clipboard_items.iter_mut().find(|x| x.id == id) { c.pinned = !c.pinned; }
             }
             HitAction::ClipDelete(id) => self.state.clipboard_items.retain(|x| x.id != id),
+            HitAction::OpenStudioSubTab(t) => {
+                self.state.active_tab = "studio".into();
+                self.state.studio_sub_tab = t;
+            }
             HitAction::StudioSubTab(t) => self.state.studio_sub_tab = t,
+            HitAction::StudioSnipEdit => self.launch_snip_studio(false),
             HitAction::CaptureScreenshot => {
                 self.state.expanded = false;
                 if let Some(ref c) = self.capture_svc {
@@ -1471,6 +1724,31 @@ impl AppRuntime {
             HitAction::PrompterToggle => self.state.prompter_playing = !self.state.prompter_playing,
             HitAction::PrompterReset => { self.state.prompter_scroll = 0.0; self.state.prompter_playing = false; }
             HitAction::PrompterSpeedDelta(d) => self.state.prompter_speed = (self.state.prompter_speed + d).clamp(8.0, 96.0),
+            HitAction::LanPickAndShareFile => {
+                focus_notch_for_typing(self.hwnd);
+                let picked = pick_any_file_dialog(self.hwnd);
+                restore_notch_noactivate(self.hwnd);
+                self.state.expanded = true;
+                self.state.leave_deadline = None;
+                self.state.active_tab = "studio".into();
+                self.state.studio_sub_tab = 2;
+                if let Some(path) = picked {
+                    self.state.shelf_files.insert(0, make_shelf_item(path.clone()));
+                    match self.state.lan_share.start_for_file(&path) {
+                        Ok(_) => {
+                            self.state.push_hud(
+                                HudKind::Toast,
+                                "Đã tạo mã QR chia sẻ Wi-Fi",
+                                1.0,
+                                false,
+                            );
+                        }
+                        Err(e) => {
+                            self.state.push_hud(HudKind::Toast, e, 0.0, true);
+                        }
+                    }
+                }
+            }
             HitAction::LanStopShare => self.state.lan_share.stop(),
             HitAction::VaultSubTab(t) => { self.state.vault_sub_tab = t; self.state.focused_input = None; }
             HitAction::OtpToggleAddForm => {
@@ -1544,17 +1822,9 @@ impl AppRuntime {
                 );
             }
             HitAction::AgentFocusWindow(pid) => focus_process_window(pid),
-            HitAction::UtilRunOcr => {
-                if !self.state.ocr_busy {
-                    self.state.ocr_busy = true;
-                    let tx = self.async_tx.clone();
-                    let hwnd_raw = self.hwnd.0 as isize;
-                    thread::spawn(move || {
-                        let r = run_screen_ocr();
-                        let _ = tx.send(AsyncTaskResult::Ocr(r));
-                        unsafe { let _ = PostMessageW(HWND(hwnd_raw as *mut _), WM_APP_SERVICE_UPDATE, None, None); }
-                    });
-                }
+            HitAction::UtilRunOcr => self.launch_snip_studio(true),
+            HitAction::UtilShowOcrBar(show) => {
+                self.state.util_show_ocr_bar = show;
             }
             HitAction::UtilCopyText(txt) => {
                 self.state.clipboard_guard.ignore_next_text = Some(txt.clone());
@@ -1562,19 +1832,138 @@ impl AppRuntime {
                 self.state.push_hud(HudKind::Toast, "Đã sao chép", 1.0, false);
             }
             HitAction::UtilToggleEyedropper => {
-                self.state.eyedropper_active = !self.state.eyedropper_active;
                 if !self.state.eyedropper_active {
-                    if let Some(ref c) = self.state.picked_color {
-                        write_clipboard_text(self.hwnd, &c.hex);
+                    self.state.eyedropper_active = true;
+                    // Temporarily hide Notch so the user can sample even pixels behind it!
+                    unsafe {
+                        let _ = ShowWindow(self.hwnd, SW_HIDE);
                     }
+                    let tx = self.async_tx.clone();
+                    let hwnd_raw = self.hwnd.0 as isize;
+                    let lang = self.state.config.language;
+                    thread::spawn(move || {
+                        thread::sleep(Duration::from_millis(55));
+                        let picked = run_eyedropper_overlay(lang);
+                        let _ = tx.send(AsyncTaskResult::ColorPicked(picked));
+                        unsafe {
+                            let _ = PostMessageW(
+                                HWND(hwnd_raw as *mut _),
+                                WM_APP_SERVICE_UPDATE,
+                                None,
+                                None,
+                            );
+                        }
+                    });
                 }
             }
-            HitAction::NavStrip | HitAction::NavScrollbar { .. } | HitAction::Slider { .. } | HitAction::Resize(_) => {}
+            HitAction::UtilSelectSavedColor(hex) => {
+                self.state.util_show_ocr_bar = false;
+                if let Some(sc) = self
+                    .state
+                    .prod
+                    .saved_colors
+                    .iter()
+                    .find(|c| c.hex.eq_ignore_ascii_case(&hex))
+                    .cloned()
+                {
+                    self.state.picked_color = Some(PickedColor {
+                        hex: sc.hex.clone(),
+                        r: sc.r,
+                        g: sc.g,
+                        b: sc.b,
+                    });
+                    self.state.clipboard_guard.ignore_next_text = Some(sc.hex.clone());
+                    write_clipboard_text(self.hwnd, &sc.hex);
+                    self.state.push_hud(
+                        HudKind::Toast,
+                        &format!("Đã chép {}", sc.hex),
+                        1.0,
+                        false,
+                    );
+                }
+            }
+            HitAction::UtilDeleteSavedColor(hex) => {
+                self.state.prod.remove_saved_color(&hex);
+                if self
+                    .state
+                    .picked_color
+                    .as_ref()
+                    .map(|c| c.hex.eq_ignore_ascii_case(&hex))
+                    .unwrap_or(false)
+                {
+                    self.state.picked_color = self.state.prod.saved_colors.first().map(|c| PickedColor {
+                        hex: c.hex.clone(),
+                        r: c.r,
+                        g: c.g,
+                        b: c.b,
+                    });
+                }
+            }
+            HitAction::NavStrip | HitAction::NavScrollbar { .. } | HitAction::Slider { .. } | HitAction::Resize(_) | HitAction::HeaderDrag => {}
         }
         self.request_render();
     }
 
     fn on_char(&mut self, ch: char) {
+        // Direct 2-digit typing inside H / M / S spinner boxes!
+        if let Some(part) = self.state.task_time_active_part {
+            if ch == '\x08' {
+                self.state.task_time_digit_buf.pop();
+                self.request_render();
+                return;
+            }
+            if ch == '\r' || ch == '\n' {
+                self.state.task_time_active_part = None;
+                self.state.task_time_digit_buf.clear();
+                restore_notch_noactivate(self.hwnd);
+                self.request_render();
+                return;
+            }
+            if ch == '\t' || ch == ':' {
+                self.state.task_time_active_part = Some((part + 1) % 3);
+                self.state.task_time_digit_buf.clear();
+                self.request_render();
+                return;
+            }
+            if ch.is_ascii_digit() {
+                if self.state.task_time_digit_buf.len() >= 2 {
+                    self.state.task_time_digit_buf.clear();
+                }
+                self.state.task_time_digit_buf.push(ch);
+                if let Ok(num) = self.state.task_time_digit_buf.parse::<u32>() {
+                    let raw = self.state.input_text(&InputFieldId::TaskTime).to_string();
+                    let (h24, m, s) = crate::services::tasks::parse_hhmmss(&raw).unwrap_or_else(|| {
+                        let n = chrono::Local::now();
+                        (chrono::Timelike::hour(&n), chrono::Timelike::minute(&n), 0)
+                    });
+                    let (mut h12, is_pm) = crate::services::tasks::to_12h(h24);
+                    let mut nm = m;
+                    let mut ns = s;
+                    match part {
+                        0 => h12 = num.clamp(1, 12),
+                        1 => nm = num.min(59),
+                        _ => ns = num.min(59),
+                    }
+                    let nh24 = crate::services::tasks::from_12h(h12, is_pm);
+                    self.state.input_buffers.insert(
+                        InputFieldId::TaskTime,
+                        crate::services::tasks::format_hhmmss(nh24, nm, ns),
+                    );
+                }
+                // Auto-advance HH -> MM -> SS once 2 digits entered!
+                if self.state.task_time_digit_buf.len() >= 2 {
+                    self.state.task_time_digit_buf.clear();
+                    if part < 2 {
+                        self.state.task_time_active_part = Some(part + 1);
+                    } else {
+                        self.state.task_time_active_part = None;
+                        restore_notch_noactivate(self.hwnd);
+                    }
+                }
+                self.request_render();
+            }
+            return;
+        }
         let Some(field) = self.state.focused_input.clone() else { return };
         if ch == '\x08' {
             if let Some(buf) = self.state.input_buffers.get_mut(&field) {
@@ -1594,6 +1983,12 @@ impl AppRuntime {
                 InputFieldId::LinkInspect => self.execute_action(HitAction::LinkInspectRun),
                 InputFieldId::OtpSecret => self.execute_action(HitAction::OtpAdd),
                 InputFieldId::TtlNote => self.execute_action(HitAction::TtlAdd(2 * 3600)),
+                InputFieldId::QuickNotes => {
+                    self.state.input_buffers.entry(field.clone()).or_default().push('\n');
+                    self.state.prod.quick_notes = self.state.input_text(&field).to_string();
+                    self.state.prod.save();
+                    self.request_render();
+                }
                 _ => {}
             }
             return;
@@ -1611,15 +2006,50 @@ impl AppRuntime {
     fn on_keydown(&mut self, vk: u16) {
         if vk == VK_ESCAPE.0 {
             self.state.focused_input = None;
+            self.state.task_time_active_part = None;
+            self.state.task_time_digit_buf.clear();
+            restore_notch_noactivate(self.hwnd);
             self.state.eyedropper_active = false;
             self.request_render();
             return;
+        }
+        if let Some(part) = self.state.task_time_active_part {
+            match vk {
+                0x25 => { // VK_LEFT
+                    self.state.task_time_active_part = Some((part + 2) % 3);
+                    self.state.task_time_digit_buf.clear();
+                    self.request_render();
+                    return;
+                }
+                0x27 => { // VK_RIGHT
+                    self.state.task_time_active_part = Some((part + 1) % 3);
+                    self.state.task_time_digit_buf.clear();
+                    self.request_render();
+                    return;
+                }
+                0x26 => { // VK_UP
+                    self.state.task_time_digit_buf.clear();
+                    self.execute_action(HitAction::TaskTimeStep(part, 1));
+                    return;
+                }
+                0x28 => { // VK_DOWN
+                    self.state.task_time_digit_buf.clear();
+                    self.execute_action(HitAction::TaskTimeStep(part, -1));
+                    return;
+                }
+                _ => {}
+            }
         }
         let ctrl = unsafe { (GetKeyState(VK_CONTROL.0 as i32) as u16 & 0x8000) != 0 };
         if ctrl && vk == b'V' as u16 {
             if let Some(field) = self.state.focused_input.clone() {
                 if let Some(txt) = read_clipboard_text(self.hwnd) {
-                    self.state.input_buffers.entry(field.clone()).or_default().push_str(&txt.replace(['\r', '\n'], " "));
+                    let sanitized = if field == InputFieldId::QuickNotes {
+                        txt.replace("\r\n", "\n").replace('\r', "\n")
+                    } else {
+                        txt.replace(['\r', '\n'], " ")
+                    };
+                    self.state.input_buffers.entry(field.clone()).or_default().push_str(&sanitized);
                     if field == InputFieldId::QuickNotes {
                         self.state.prod.quick_notes = self.state.input_text(&field).to_string();
                         self.state.prod.save();
@@ -1694,15 +2124,41 @@ impl AppRuntime {
 
         let Some(hb) = self.layout.hit_test(lx, ly).cloned() else {
             self.state.focused_input = None;
+            restore_notch_noactivate(self.hwnd);
             self.state.ai_model_picker_open = false;
             self.request_render();
             return;
         };
         if !matches!(hb.action, HitAction::FocusInput(_)) {
             self.state.focused_input = None;
+            if !matches!(hb.action, HitAction::TaskTimeFocusPart(_)) {
+                self.state.task_time_active_part = None;
+                self.state.task_time_digit_buf.clear();
+                restore_notch_noactivate(self.hwnd);
+            }
         }
         if !matches!(hb.action, HitAction::AiToggleModelPicker | HitAction::AiSelectModel(_)) {
             self.state.ai_model_picker_open = false;
+        }
+
+        // Free-floating pill mode: allow dragging from either the compact pill OR the expanded header!
+        // Quick click (without moving >= 4px) falls through to normal action on mouse up.
+        if self.state.config.is_free_floating()
+            && ((!self.state.expanded && matches!(hb.action, HitAction::ExpandNotch))
+                || (self.state.expanded && matches!(hb.action, HitAction::HeaderDrag)))
+        {
+            if let Some((wx, wy, cx, cy)) = window_and_cursor_pos(self.hwnd) {
+                self.state.active_window_drag = Some(WindowDrag {
+                    start_cursor_x: cx,
+                    start_cursor_y: cy,
+                    start_win_x: wx,
+                    start_win_y: wy,
+                    active: false,
+                });
+                unsafe { SetCapture(self.hwnd); }
+                self.request_render();
+                return;
+            }
         }
 
         let in_nav_strip = self.layout.nav_strip_rect.contains(lx, ly);
@@ -1758,6 +2214,38 @@ impl AppRuntime {
     }
 
     fn on_mouse_move(&mut self, lx: f32, ly: f32) {
+        if let Some(mut drag) = self.state.active_window_drag {
+            if let Some((_, _, cx, cy)) = window_and_cursor_pos(self.hwnd) {
+                let dx = cx - drag.start_cursor_x;
+                let dy = cy - drag.start_cursor_y;
+                if !drag.active && (dx.abs() >= 4 || dy.abs() >= 4) {
+                    drag.active = true;
+                    // Auto-collapse immediately when dragging from the expanded header so the pill glides freely!
+                    if self.state.expanded {
+                        self.state.expanded = false;
+                        self.state.focused_input = None;
+                        self.state.ai_model_picker_open = false;
+                        self.state.leave_deadline = None;
+                    }
+                }
+                if drag.active {
+                    let (nx, ny) = position_notch_window_free(
+                        self.hwnd,
+                        CANVAS_W,
+                        CANVAS_H,
+                        self.dpi_scale,
+                        drag.start_win_x + dx,
+                        drag.start_win_y + dy,
+                    );
+                    self.state.config.free_pos_x = nx;
+                    self.state.config.free_pos_y = ny;
+                    self.current_cursor = CursorKind::Grabbing;
+                    self.dirty = true;
+                }
+                self.state.active_window_drag = Some(drag);
+            }
+            return;
+        }
         if let Some(drag) = self.state.active_resize {
             let dx = lx - drag.start_x;
             let dy = ly - drag.start_y;
@@ -1830,6 +2318,17 @@ impl AppRuntime {
     }
 
     fn on_lbutton_up(&mut self, lx: f32, ly: f32) {
+        if let Some(drag) = self.state.active_window_drag.take() {
+            unsafe { let _ = ReleaseCapture(); }
+            if drag.active {
+                self.state.config.save();
+            } else if let Some(hb) = self.layout.hit_test(lx, ly).cloned() {
+                self.execute_action(hb.action);
+            }
+            self.current_cursor = CursorKind::Arrow;
+            self.request_render();
+            return;
+        }
         if self.state.active_resize.take().is_some() {
             unsafe { let _ = ReleaseCapture(); }
             self.state.config.save();
@@ -1879,6 +2378,24 @@ impl AppRuntime {
             self.apply_slider_value(&SliderKind::MasterVolume, next_vol);
             self.state.push_hud(HudKind::Volume, "Âm lượng Loa", next_vol, false);
             return;
+        }
+
+        // Scroll directly over H/M/S spinner or AM/PM toggle in Tasks to step smoothly!
+        if self.state.task_time_picker_open && !horizontal {
+            if let Some(hb) = self.layout.hit_test(lx, ly).cloned() {
+                let dir = if delta > 0 { 1 } else { -1 };
+                match hb.action {
+                    HitAction::TaskTimeStep(part, _) => {
+                        self.execute_action(HitAction::TaskTimeStep(part, dir));
+                        return;
+                    }
+                    HitAction::TaskTimeSetAmPm(_) => {
+                        self.execute_action(HitAction::TaskTimeSetAmPm(delta < 0));
+                        return;
+                    }
+                    _ => {}
+                }
+            }
         }
 
         let nav_zone = Rect::new(
@@ -1975,7 +2492,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
         WM_APP_TRAY => {
             let evt = (lp.0 as u32) & 0xFFFF;
             if evt == WM_RBUTTONUP {
-                if let Some(ref tray) = app.tray { tray.show_context_menu(); }
+                if let Some(ref tray) = app.tray { tray.show_context_menu(app.state.config.language); }
             } else if evt == WM_LBUTTONUP {
                 app.state.expanded = !app.state.expanded;
                 app.request_render();
@@ -2731,7 +3248,13 @@ fn main() {
     let mut cfg = AppConfig::load();
     cfg.start_with_windows = is_startup_enabled();
     let init_anchor = cfg.notch_anchor;
-    position_notch_window(hwnd, CANVAS_W, CANVAS_H, scale, init_anchor);
+    if cfg.is_free_floating() {
+        let (cx, cy) = position_notch_window_free(hwnd, CANVAS_W, CANVAS_H, scale, cfg.free_pos_x, cfg.free_pos_y);
+        cfg.free_pos_x = cx;
+        cfg.free_pos_y = cy;
+    } else {
+        position_notch_window(hwnd, CANVAS_W, CANVAS_H, scale, init_anchor);
+    }
     if cfg.stealth_shield {
         set_stealth_shield(hwnd, true);
     }

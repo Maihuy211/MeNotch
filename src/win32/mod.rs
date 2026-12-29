@@ -27,10 +27,12 @@ use windows::Win32::UI::WindowsAndMessaging::{
     IsIconic, IsWindowVisible, IsZoomed, LoadIconW, LoadImageW, SendMessageW, SetForegroundWindow,
     SetWindowDisplayAffinity, SetWindowLongW, SetWindowPos, ShowWindow, TrackPopupMenu,
     GWL_EXSTYLE, HICON, ICON_BIG, ICON_SMALL, IDI_APPLICATION, IMAGE_ICON, LR_DEFAULTSIZE,
-    LR_SHARED, MF_SEPARATOR, MF_STRING, SM_CXICON, SM_CXSCREEN, SM_CXSMICON, SWP_FRAMECHANGED,
+    LR_SHARED, MF_SEPARATOR, MF_STRING, SM_CXICON, SM_CXSCREEN, SM_CXSMICON, SM_CYSCREEN,
+    SWP_FRAMECHANGED,
     SWP_NOACTIVATE,
     SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_RESTORE, SW_SHOWNORMAL, TPM_BOTTOMALIGN,
-    TPM_LEFTALIGN, WDA_EXCLUDEFROMCAPTURE, WDA_NONE, WM_SETICON, WS_EX_LAYERED, WS_EX_TRANSPARENT,
+    TPM_LEFTALIGN, WDA_EXCLUDEFROMCAPTURE, WDA_NONE, WM_SETICON, WS_EX_LAYERED, WS_EX_NOACTIVATE,
+    WS_EX_TRANSPARENT,
 };
 
 pub const HK_TOGGLE_NOTCH: i32 = 101;
@@ -128,10 +130,34 @@ extern "system" {
 
 /// Opens the native Windows file picker for custom wallpaper images (0 extra dependencies).
 pub fn pick_image_file_dialog(owner: HWND) -> Option<String> {
-    let filter: Vec<u16> = "Ảnh nền (*.png;*.jpg;*.jpeg;*.webp;*.bmp)\0*.png;*.jpg;*.jpeg;*.webp;*.bmp\0Tất cả tệp (*.*)\0*.*\0\0"
-        .encode_utf16()
-        .collect();
-    let title: Vec<u16> = "Chọn ảnh nền cho MeNotch\0".encode_utf16().collect();
+    pick_file_dialog(
+        owner,
+        "Ảnh nền (*.png;*.jpg;*.jpeg;*.webp;*.bmp)\0*.png;*.jpg;*.jpeg;*.webp;*.bmp\0Tất cả tệp (*.*)\0*.*\0\0",
+        "Chọn ảnh nền cho MeNotch\0",
+    )
+}
+
+/// Opens the native Windows file picker for custom ambient sound (.mp3, .wav, .m4a, .flac...) files.
+pub fn pick_audio_file_dialog(owner: HWND) -> Option<String> {
+    pick_file_dialog(
+        owner,
+        "Âm thanh nền (*.mp3;*.wav;*.m4a;*.flac;*.aac;*.wma)\0*.mp3;*.wav;*.m4a;*.flac;*.aac;*.wma\0Tất cả tệp (*.*)\0*.*\0\0",
+        "Chọn âm thanh nền chill của bạn (.mp3 / .wav)\0",
+    )
+}
+
+/// Opens the native Windows file picker to share any file via LAN QR code.
+pub fn pick_any_file_dialog(owner: HWND) -> Option<String> {
+    pick_file_dialog(
+        owner,
+        "Tất cả tệp (*.*)\0*.*\0Ảnh & Video (*.png;*.jpg;*.mp4)\0*.png;*.jpg;*.mp4\0\0",
+        "Chọn tệp để phát mã QR gửi sang điện thoại\0",
+    )
+}
+
+fn pick_file_dialog(owner: HWND, filter_str: &str, title_str: &str) -> Option<String> {
+    let filter: Vec<u16> = filter_str.encode_utf16().collect();
+    let title: Vec<u16> = title_str.encode_utf16().collect();
     let mut file_buf = vec![0u16; 1024];
     let mut ofn = OpenFileNameW {
         l_struct_size: std::mem::size_of::<OpenFileNameW>() as u32,
@@ -202,7 +228,7 @@ pub fn position_notch_window(
         let phys_h = (canvas_h as f32 * scale).round() as i32;
         let pos_x = match anchor {
             NotchAnchor::Left => 0,
-            NotchAnchor::Center => ((screen_w - phys_w) / 2).max(0),
+            NotchAnchor::Center | NotchAnchor::Free => ((screen_w - phys_w) / 2).max(0),
             NotchAnchor::Right => (screen_w - phys_w).max(0),
         };
         let _ = SetWindowPos(
@@ -214,6 +240,51 @@ pub fn position_notch_window(
             phys_h,
             SWP_NOACTIVATE,
         );
+    }
+}
+
+/// Positions the free-floating pill window anywhere on the primary monitor, clamped to visible bounds.
+pub fn position_notch_window_free(
+    hwnd: HWND,
+    canvas_w: u32,
+    canvas_h: u32,
+    scale: f32,
+    x: i32,
+    y: i32,
+) -> (i32, i32) {
+    unsafe {
+        let screen_w = GetSystemMetrics(SM_CXSCREEN).max(860);
+        let screen_h = GetSystemMetrics(SM_CYSCREEN).max(600);
+        let phys_w = (canvas_w as f32 * scale).round() as i32;
+        let phys_h = (canvas_h as f32 * scale).round() as i32;
+        // Allow partial horizontal/vertical canvas overhang so the visible centered pill can reach screen edges!
+        let min_x = -(phys_w / 2) + 80;
+        let max_x = screen_w - (phys_w / 2) - 80;
+        let min_y = 0;
+        let max_y = (screen_h - 64).max(0);
+        let cx = if x < -5000 { ((screen_w - phys_w) / 2).max(0) } else { x.clamp(min_x, max_x.max(min_x)) };
+        let cy = if y < 0 { 16 } else { y.clamp(min_y, max_y) };
+        let _ = SetWindowPos(
+            hwnd,
+            windows::Win32::UI::WindowsAndMessaging::HWND_TOPMOST,
+            cx,
+            cy,
+            phys_w,
+            phys_h,
+            SWP_NOACTIVATE,
+        );
+        (cx, cy)
+    }
+}
+
+/// Reads the current window top-left screen coordinates and cursor screen coordinates.
+pub fn window_and_cursor_pos(hwnd: HWND) -> Option<(i32, i32, i32, i32)> {
+    unsafe {
+        let mut rect = RECT::default();
+        let mut pt = POINT::default();
+        GetWindowRect(hwnd, &mut rect).ok()?;
+        GetCursorPos(&mut pt).ok()?;
+        Some((rect.left, rect.top, pt.x, pt.y))
     }
 }
 
@@ -351,6 +422,28 @@ pub fn open_external_url(url: &str) {
     }
 }
 
+/// Launches a Windows desktop app or command with automatic fallback (e.g. wt.exe -> powershell.exe -> cmd.exe).
+pub fn launch_app_command(cmd: &str) {
+    let try_shell = |target: &str| -> bool {
+        let u = HSTRING::from(target);
+        let h = unsafe {
+            ShellExecuteW(None, w!("open"), &u, PCWSTR::null(), PCWSTR::null(), SW_SHOWNORMAL)
+        };
+        (h.0 as usize) > 32
+    };
+    if try_shell(cmd) {
+        return;
+    }
+    if cmd.eq_ignore_ascii_case("wt.exe") {
+        if try_shell("powershell.exe") {
+            return;
+        }
+        let _ = try_shell("cmd.exe");
+        return;
+    }
+    let _ = std::process::Command::new(cmd).spawn();
+}
+
 pub fn lock_workstation() {
     unsafe {
         let _ = LockWorkStation();
@@ -428,6 +521,38 @@ pub fn set_night_light_warm(enable: bool) {
         }
         let _ = SetDeviceGammaRamp(hdc, ramp.as_ptr() as *const _);
         ReleaseDC(HWND::default(), hdc);
+    }
+}
+
+/// Temporarily clears WS_EX_NOACTIVATE and attaches thread input so clicking any Notch
+/// text input (Quick Notes, AI Chat, Tasks, OTP, Link Scan) ALWAYS receives real keyboard typing.
+pub fn focus_notch_for_typing(hwnd: HWND) {
+    unsafe {
+        let ex = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
+        if (ex & WS_EX_NOACTIVATE.0) != 0 {
+            SetWindowLongW(hwnd, GWL_EXSTYLE, (ex & !WS_EX_NOACTIVATE.0) as i32);
+        }
+        let fg = GetForegroundWindow();
+        let fg_tid = GetWindowThreadProcessId(fg, None);
+        let my_tid = windows::Win32::System::Threading::GetCurrentThreadId();
+        let attached = fg_tid != 0 && fg_tid != my_tid && {
+            windows::Win32::System::Threading::AttachThreadInput(my_tid, fg_tid, true).as_bool()
+        };
+        let _ = SetForegroundWindow(hwnd);
+        let _ = windows::Win32::UI::Input::KeyboardAndMouse::SetFocus(hwnd);
+        if attached {
+            let _ = windows::Win32::System::Threading::AttachThreadInput(my_tid, fg_tid, false);
+        }
+    }
+}
+
+/// Restores WS_EX_NOACTIVATE once typing finishes so hovering/clicking the Notch never steals focus.
+pub fn restore_notch_noactivate(hwnd: HWND) {
+    unsafe {
+        let ex = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
+        if (ex & WS_EX_NOACTIVATE.0) == 0 {
+            SetWindowLongW(hwnd, GWL_EXSTYLE, (ex | WS_EX_NOACTIVATE.0) as i32);
+        }
     }
 }
 
@@ -543,16 +668,22 @@ impl TrayIcon {
         Self { hwnd, uid: 1, added }
     }
 
-    pub fn show_context_menu(&self) {
+    pub fn show_context_menu(&self, lang: crate::config::AppLanguage) {
         unsafe {
             let Ok(menu) = CreatePopupMenu() else { return };
-            let _ = AppendMenuW(menu, MF_STRING, MENU_TOGGLE_EXPAND, w!("Mở / Thu gọn MeNotch (Ctrl+Alt+N)"));
-            let _ = AppendMenuW(menu, MF_STRING, MENU_OPEN_SETTINGS, w!("Mở Trung tâm Cài đặt"));
-            let _ = AppendMenuW(menu, MF_STRING, MENU_TOGGLE_PIN, w!("Ghim / Bỏ ghim mở"));
-            let _ = AppendMenuW(menu, MF_STRING, MENU_TOGGLE_STYLE, w!("Đổi kiểu Notch cổ điển / Viên thuốc"));
-            let _ = AppendMenuW(menu, MF_STRING, MENU_RESET_SIZE, w!("Đặt lại kích thước mặc định"));
+            let m1 = HSTRING::from(crate::i18n::translate(lang, "Mở / Thu gọn MeNotch (Ctrl+Alt+N)").as_ref());
+            let m2 = HSTRING::from(crate::i18n::translate(lang, "Mở Trung tâm Cài đặt").as_ref());
+            let m3 = HSTRING::from(crate::i18n::translate(lang, "Ghim / Bỏ ghim mở").as_ref());
+            let m4 = HSTRING::from(crate::i18n::translate(lang, "Đổi kiểu Notch cổ điển / Viên thuốc").as_ref());
+            let m5 = HSTRING::from(crate::i18n::translate(lang, "Đặt lại kích thước mặc định").as_ref());
+            let m6 = HSTRING::from(crate::i18n::translate(lang, "Thoát MeNotch Rust").as_ref());
+            let _ = AppendMenuW(menu, MF_STRING, MENU_TOGGLE_EXPAND, &m1);
+            let _ = AppendMenuW(menu, MF_STRING, MENU_OPEN_SETTINGS, &m2);
+            let _ = AppendMenuW(menu, MF_STRING, MENU_TOGGLE_PIN, &m3);
+            let _ = AppendMenuW(menu, MF_STRING, MENU_TOGGLE_STYLE, &m4);
+            let _ = AppendMenuW(menu, MF_STRING, MENU_RESET_SIZE, &m5);
             let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
-            let _ = AppendMenuW(menu, MF_STRING, MENU_EXIT, w!("Thoát MeNotch Rust"));
+            let _ = AppendMenuW(menu, MF_STRING, MENU_EXIT, &m6);
 
             let mut pt = POINT::default();
             let _ = GetCursorPos(&mut pt);

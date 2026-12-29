@@ -117,6 +117,11 @@ pub enum HitAction {
     TaskToggle(String),
     TaskDelete(String),
     TaskTimeTogglePicker,
+    TaskTimeFocusPart(u8), // Direct digit typing inside HH/MM/SS
+    TaskTimeStep(u8, i32), // part: 0=hour, 1=min, 2=sec; delta: +1/-1
+    TaskTimeSetAmPm(bool), // is_pm
+    TaskAlarmCycleSound,
+    TaskAlarmPickCustomSound,
     TaskTimeAdjust(i32),
     TaskTimePreset(u32, u32),
     TaskTimeClear,
@@ -152,7 +157,9 @@ pub enum HitAction {
     ClipDelete(String),
 
     // Studio (Capture, Teleprompter, LAN QR)
+    OpenStudioSubTab(u8),
     StudioSubTab(u8),
+    StudioSnipEdit,
     CaptureScreenshot,
     CaptureToggleRecord,
     CaptureToggleCursor,
@@ -163,6 +170,7 @@ pub enum HitAction {
     PrompterToggle,
     PrompterReset,
     PrompterSpeedDelta(f32),
+    LanPickAndShareFile,
     LanStopShare,
 
     // Vault (OTP, Link Triage, TTL)
@@ -179,8 +187,12 @@ pub enum HitAction {
     AgentsRefresh,
     AgentFocusWindow(u32),
     UtilRunOcr,
+    UtilShowOcrBar(bool),
     UtilCopyText(String),
     UtilToggleEyedropper,
+    UtilSelectSavedColor(String),
+    UtilDeleteSavedColor(String),
+    HeaderDrag,
 }
 
 impl HitAction {

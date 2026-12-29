@@ -2,6 +2,51 @@ use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::PathBuf;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum AppLanguage {
+    #[default]
+    Vi,
+    En,
+    Ja,
+    Ko,
+    Zh,
+}
+
+impl AppLanguage {
+    pub const ALL: [Self; 5] = [Self::Vi, Self::En, Self::Ja, Self::Ko, Self::Zh];
+
+    pub const fn code(self) -> &'static str {
+        match self {
+            Self::Vi => "VI",
+            Self::En => "EN",
+            Self::Ja => "JA",
+            Self::Ko => "KO",
+            Self::Zh => "ZH",
+        }
+    }
+
+    pub const fn native_name(self) -> &'static str {
+        match self {
+            Self::Vi => "Tiếng Việt",
+            Self::En => "English",
+            Self::Ja => "日本語",
+            Self::Ko => "한국어",
+            Self::Zh => "简体中文",
+        }
+    }
+
+    pub const fn idx(self) -> Option<usize> {
+        match self {
+            Self::Vi => None,
+            Self::En => Some(0),
+            Self::Ja => Some(1),
+            Self::Ko => Some(2),
+            Self::Zh => Some(3),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum NotchStyle {
@@ -31,6 +76,7 @@ pub enum NotchAnchor {
     Left,
     Center,
     Right,
+    Free,
 }
 
 impl Default for NotchAnchor {
@@ -106,13 +152,17 @@ fn default_background_opacity() -> u8 {
     48
 }
 
+fn default_free_pos() -> i32 {
+    -1
+}
+
 pub const CORE_TAB_IDS: &[&str] = &[
     "music",
-    "ai",
-    "notifications",
-    "audio",
     "widgets",
+    "focus",
     "tasks",
+    "ai",
+    "utilities",
 ];
 
 #[derive(Debug, Clone, Copy)]
@@ -182,6 +232,10 @@ pub struct AppConfig {
     pub notch_surface: NotchSurface,
     #[serde(default)]
     pub notch_anchor: NotchAnchor,
+    #[serde(default = "default_free_pos")]
+    pub free_pos_x: i32,
+    #[serde(default = "default_free_pos")]
+    pub free_pos_y: i32,
     pub notch_glass_surface: bool,
     pub notch_size: NotchSize,
     pub notch_width_offset: i32,
@@ -224,10 +278,18 @@ pub struct AppConfig {
     pub night_light_warm: bool,
     pub start_with_windows: bool,
     pub settings_light_theme: bool,
+    #[serde(default)]
+    pub language: AppLanguage,
     #[serde(default = "default_app_background")]
     pub app_background: AppBackground,
     #[serde(default)]
     pub custom_wallpaper_path: String,
+    #[serde(default)]
+    pub custom_ambient_path: String,
+    #[serde(default)]
+    pub alarm_sound_kind: u8,
+    #[serde(default)]
+    pub custom_alarm_path: String,
     #[serde(default = "default_background_opacity")]
     pub background_opacity: u8,
     pub enabled_tabs: Vec<String>,
@@ -239,6 +301,8 @@ impl Default for AppConfig {
             notch_style: NotchStyle::Classic,
             notch_surface: NotchSurface::Classic,
             notch_anchor: NotchAnchor::Center,
+            free_pos_x: -1,
+            free_pos_y: -1,
             notch_glass_surface: false,
             notch_size: NotchSize::Standard,
             notch_width_offset: 0,
@@ -281,8 +345,12 @@ impl Default for AppConfig {
             night_light_warm: false,
             start_with_windows: false,
             settings_light_theme: false,
+            language: AppLanguage::Vi,
             app_background: AppBackground::Obsidian,
             custom_wallpaper_path: String::new(),
+            custom_ambient_path: String::new(),
+            alarm_sound_kind: 0,
+            custom_alarm_path: String::new(),
             background_opacity: 48,
             enabled_tabs: CORE_TAB_IDS.iter().map(|s| (*s).to_string()).collect(),
         }
@@ -290,6 +358,10 @@ impl Default for AppConfig {
 }
 
 impl AppConfig {
+    pub fn is_free_floating(&self) -> bool {
+        self.notch_style == NotchStyle::Floating && self.notch_anchor == NotchAnchor::Free
+    }
+
     pub fn set_surface(&mut self, surf: NotchSurface) {
         self.notch_surface = surf;
         self.notch_glass_surface = matches!(surf, NotchSurface::Frosted | NotchSurface::Liquid);
@@ -358,6 +430,9 @@ impl AppConfig {
         }
         if self.enabled_tabs.is_empty() {
             self.enabled_tabs = Self::default().enabled_tabs;
+        }
+        if self.notch_style == NotchStyle::Classic && self.notch_anchor == NotchAnchor::Free {
+            self.notch_anchor = NotchAnchor::Center;
         }
     }
 

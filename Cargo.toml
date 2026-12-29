@@ -1,6 +1,6 @@
 [package]
 name = "menotch"
-version = "1.0.0"
+version = "1.1.0"
 edition = "2021"
 description = "MeNotch — Ultra-lightweight native Windows 10/11 Desktop Notch (Pure Rust + Direct2D 1.1) with Mẻ mascot"
 
@@ -59,6 +59,7 @@ features = [
     "Win32_System_Shutdown",
     "Win32_System_SystemInformation",
     "Win32_System_Threading",
+    "Win32_System_Variant",
     "Win32_System_WinRT",
     "Win32_UI_Accessibility",
     "Win32_UI_ColorSystem",

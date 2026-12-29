@@ -12,7 +12,15 @@
 [![Size](https://img.shields.io/badge/EXE-~3.9%20MB-a78bfa?style=flat-square)](releases/MeNotch-v1.1.0-win-x64.zip)
 [![License](https://img.shields.io/badge/license-MIT-fbbf24?style=flat-square)](LICENSE)
 
-[**Download v1.1.0 (.zip)**](releases/MeNotch-v1.1.0-win-x64.zip) · [**What's New**](CHANGELOG.md) · [**Showcase Video**](docs/assets/menotch-v1.0.0-showcase.mp4) · [**Features**](FEATURES.md) · [**Install & Guide**](INSTALL.md) · [**Code Signing**](CODE-SIGNING.md) · [**MIT**](LICENSE)
+[**Download v1.1.0 (.zip)**](releases/MeNotch-v1.1.0-win-x64.zip) · [**Demo Video (16:9)**](docs/assets/menotch-v1.1.0-demo.mp4) · [**Vertical Reel (9:16)**](docs/assets/menotch-v1.1.0-demo-vertical.mp4) · [**What's New**](CHANGELOG.md) · [**Features**](FEATURES.md) · [**Install & Guide**](INSTALL.md) · [**Code Signing**](CODE-SIGNING.md) · [**MIT**](LICENSE)
+
+<br />
+
+<a href="docs/assets/menotch-v1.1.0-demo.mp4">
+  <img src="docs/assets/menotch-v1.1.0-demo-thumb.png" alt="MeNotch v1.1.0 60fps Interactive Demo" width="760" />
+</a>
+
+<sub>▶ Click preview to watch the <strong>46-second 60fps demo</strong> (<a href="docs/assets/menotch-v1.1.0-demo.mp4">16:9 HD</a> · <a href="docs/assets/menotch-v1.1.0-demo-vertical.mp4">9:16 Vertical</a>)</sub>
 
 </div>
 

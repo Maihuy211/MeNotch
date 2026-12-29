@@ -115,6 +115,9 @@ pub enum SettingsAction {
     DeleteCustomWeb(String),
     SetAmbientSound(u8),
     PickCustomAmbientSound,
+    SetAlarmSoundKind(u8),
+    PickCustomAlarmSound,
+    PreviewAlarmSound,
     SelectAiModel(String),
     FocusTextField(InputFieldId),
     TextPaste(InputFieldId, String),
@@ -1828,6 +1831,43 @@ impl SettingsWindow {
         y = self.icon_toggle_row(y, area, "volume", emerald, "Âm thanh chuông khi có thông báo", "Phát âm báo tổng hợp siêu nhẹ trong bộ nhớ (0 file ngoài)", state.config.notification_sound_enabled, pal, emerald, SettingsAction::ToggleNotifSound);
         y = self.icon_toggle_row(y, area, "bell-off", amber, "Không làm phiền (Do Not Disturb)", "Tạm tắt pop-up banner và âm thanh thông báo đến", state.config.do_not_disturb, pal, amber, SettingsAction::ToggleDnd);
 
+        // Alarm Ringtone Selector Card (moved cleanly from Notch Tasks panel!)
+        let alarm_c = Rect::new(area.x, y + 6.0, area.w, 108.0);
+        self.draw_card(alarm_c, 14.0, pal, None, false);
+        let a_ib = Rect::new(alarm_c.x + 12.0, alarm_c.y + 12.0, 28.0, 28.0);
+        self.renderer.fill_round_rect(a_ib, 8.0, amber.with_alpha(0.16));
+        draw_icon(&self.renderer, "bell", a_ib.x + 14.0, a_ib.y + 14.0, 14.0, amber);
+        self.renderer.draw_text("Chuông báo hẹn giờ (Lịch & Nhắc việc)", Rect::new(a_ib.right() + 10.0, alarm_c.y + 9.0, 320.0, 17.0), 12.5, 700, pal.ink, 0, false);
+        let custom_alarm_sub = if state.config.alarm_sound_kind == 4 && !state.config.custom_alarm_path.is_empty() {
+            std::path::Path::new(&state.config.custom_alarm_path)
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or("Âm thanh tùy chọn")
+                .to_string()
+        } else {
+            "Chọn chuông tích hợp hoặc tải tệp .mp3 / .wav của riêng bạn".to_string()
+        };
+        self.renderer.draw_text(&custom_alarm_sub, Rect::new(a_ib.right() + 10.0, alarm_c.y + 26.0, alarm_c.w - 220.0, 15.0), 10.0, 400, pal.muted, 0, false);
+        self.pill(Rect::new(alarm_c.right() - 186.0, alarm_c.y + 12.0, 74.0, 26.0), "Nghe thử", false, pal, amber, SettingsAction::PreviewAlarmSound);
+        self.pill(Rect::new(alarm_c.right() - 106.0, alarm_c.y + 12.0, 92.0, 26.0), "+ Chọn file", false, pal, accent, SettingsAction::PickCustomAlarmSound);
+
+        let has_custom_alarm = !state.config.custom_alarm_path.trim().is_empty()
+            && std::path::Path::new(&state.config.custom_alarm_path).is_file();
+        let pill_count = if has_custom_alarm { 5 } else { 4 };
+        let pw = (alarm_c.w - 28.0 - (pill_count as f32 - 1.0) * 8.0) / pill_count as f32;
+        for kind in 0..pill_count {
+            let lbl = crate::services::sound::alarm_kind_label(kind as u8);
+            self.pill(
+                Rect::new(alarm_c.x + 14.0 + (kind as f32) * (pw + 8.0), alarm_c.y + 56.0, pw, 34.0),
+                lbl,
+                state.config.alarm_sound_kind == kind as u8,
+                pal,
+                amber,
+                SettingsAction::SetAlarmSoundKind(kind as u8),
+            );
+        }
+        y = alarm_c.bottom() + 10.0;
+
         // App Filter Card
         let card_h = 204.0;
         let card = Rect::new(area.x, y + 6.0, area.w, card_h);
@@ -2632,6 +2672,25 @@ impl SettingsWindow {
                         set_ambient_sound(AmbientSoundKind::Custom, &path);
                         state.push_hud(crate::state::HudKind::Toast, "Đang phát âm thanh nền riêng", 1.0, false);
                     }
+                }
+                SettingsAction::SetAlarmSoundKind(k) => {
+                    state.config.alarm_sound_kind = k;
+                    state.config.save();
+                    crate::services::sound::play_alarm_sound(k, &state.config.custom_alarm_path);
+                }
+                SettingsAction::PickCustomAlarmSound => {
+                    if let Some(p) = pick_audio_file_dialog(self.hwnd) {
+                        state.config.custom_alarm_path = p.clone();
+                        state.config.alarm_sound_kind = 4;
+                        state.config.save();
+                        crate::services::sound::play_alarm_sound(4, &p);
+                    }
+                }
+                SettingsAction::PreviewAlarmSound => {
+                    crate::services::sound::play_alarm_sound(
+                        state.config.alarm_sound_kind,
+                        &state.config.custom_alarm_path,
+                    );
                 }
                 SettingsAction::SelectAiModel(m) => { state.config.ai_model_id = m; state.config.save(); }
                 SettingsAction::FocusTextField(f) => {

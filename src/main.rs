@@ -1925,33 +1925,44 @@ impl AppRuntime {
                 self.request_render();
                 return;
             }
+            if ch == 'a' || ch == 'A' || ch == 'p' || ch == 'P' {
+                let want_pm = ch == 'p' || ch == 'P';
+                self.execute_action(HitAction::TaskTimeSetAmPm(want_pm));
+                self.state.task_time_digit_buf.clear();
+                self.request_render();
+                return;
+            }
             if ch.is_ascii_digit() {
                 if self.state.task_time_digit_buf.len() >= 2 {
                     self.state.task_time_digit_buf.clear();
                 }
                 self.state.task_time_digit_buf.push(ch);
-                if let Ok(num) = self.state.task_time_digit_buf.parse::<u32>() {
-                    let raw = self.state.input_text(&InputFieldId::TaskTime).to_string();
-                    let (h24, m, s) = crate::services::tasks::parse_hhmmss(&raw).unwrap_or_else(|| {
-                        let n = chrono::Local::now();
-                        (chrono::Timelike::hour(&n), chrono::Timelike::minute(&n), 0)
-                    });
-                    let (mut h12, is_pm) = crate::services::tasks::to_12h(h24);
-                    let mut nm = m;
-                    let mut ns = s;
-                    match part {
-                        0 => h12 = num.clamp(1, 12),
-                        1 => nm = num.min(59),
-                        _ => ns = num.min(59),
+                let len = self.state.task_time_digit_buf.len();
+                // While typing a leading '0' on hour, wait for the 2nd digit before clamping 1..=12
+                if !(part == 0 && len == 1 && ch == '0') {
+                    if let Ok(num) = self.state.task_time_digit_buf.parse::<u32>() {
+                        let raw = self.state.input_text(&InputFieldId::TaskTime).to_string();
+                        let (h24, m, s) = crate::services::tasks::parse_hhmmss(&raw).unwrap_or_else(|| {
+                            let n = chrono::Local::now();
+                            (chrono::Timelike::hour(&n), chrono::Timelike::minute(&n), 0)
+                        });
+                        let (mut h12, is_pm) = crate::services::tasks::to_12h(h24);
+                        let mut nm = m;
+                        let mut ns = s;
+                        match part {
+                            0 => h12 = num.clamp(1, 12),
+                            1 => nm = num.min(59),
+                            _ => ns = num.min(59),
+                        }
+                        let nh24 = crate::services::tasks::from_12h(h12, is_pm);
+                        self.state.input_buffers.insert(
+                            InputFieldId::TaskTime,
+                            crate::services::tasks::format_hhmmss(nh24, nm, ns),
+                        );
                     }
-                    let nh24 = crate::services::tasks::from_12h(h12, is_pm);
-                    self.state.input_buffers.insert(
-                        InputFieldId::TaskTime,
-                        crate::services::tasks::format_hhmmss(nh24, nm, ns),
-                    );
                 }
                 // Auto-advance HH -> MM -> SS once 2 digits entered!
-                if self.state.task_time_digit_buf.len() >= 2 {
+                if len >= 2 {
                     self.state.task_time_digit_buf.clear();
                     if part < 2 {
                         self.state.task_time_active_part = Some(part + 1);

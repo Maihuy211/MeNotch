@@ -1523,33 +1523,7 @@ pub fn render_tasks_page(
         d2d.draw_text("Bỏ", clr_r, 9.8, 600, ROSE, 1, false);
         layout.push(clr_r, HitAction::TaskTimeClear, CursorKind::Hand, 24);
 
-        // Alarm Ringtone Selector row right underneath: [♪ Chuông: Dịu nhẹ] [+ Chọn file]
-        let ring_y = tp.bottom() + 5.0;
-        let ring_lbl = crate::services::sound::alarm_kind_label(state.config.alarm_sound_kind);
-        let ring_txt = if state.config.alarm_sound_kind == 4 && !state.config.custom_alarm_path.is_empty() {
-            let fn_s = std::path::Path::new(&state.config.custom_alarm_path)
-                .file_stem()
-                .and_then(|s| s.to_str())
-                .unwrap_or("Tùy chọn");
-            let short: String = fn_s.chars().take(12).collect();
-            format!("♪ {short}")
-        } else {
-            format!("♪ {ring_lbl}")
-        };
-        let cyc_w = (rw - 84.0).clamp(112.0, 178.0);
-        let cyc_r = Rect::new(rx, ring_y, cyc_w, 22.0);
-        d2d.fill_round_rect(cyc_r, 11.0, AMBER.with_alpha(0.14));
-        d2d.stroke_round_rect(cyc_r, 11.0, AMBER.with_alpha(0.38), 1.0);
-        d2d.draw_text(&ring_txt, cyc_r, 9.5, 600, AMBER, 1, false);
-        layout.push(cyc_r, HitAction::TaskAlarmCycleSound, CursorKind::Hand, 24);
-
-        let pick_r = Rect::new(cyc_r.right() + 6.0, ring_y, 78.0, 22.0);
-        d2d.fill_round_rect(pick_r, 11.0, PILL_BG);
-        d2d.stroke_round_rect(pick_r, 11.0, PILL_BORDER, 1.0);
-        d2d.draw_text("+ Chuông...", pick_r, 9.5, 600, INK_PRIMARY, 1, false);
-        layout.push(pick_r, HitAction::TaskAlarmPickCustomSound, CursorKind::Hand, 24);
-
-        list_top = ring_y + 28.0;
+        list_top = tp.bottom() + 7.0;
     }
 
     let list_r = Rect::new(rx, list_top, rw, (area.bottom() - list_top).max(40.0));

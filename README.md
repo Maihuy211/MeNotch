@@ -12,7 +12,7 @@
 [![Size](https://img.shields.io/badge/EXE-~3.9%20MB-a78bfa?style=flat-square)](releases/MeNotch-v1.1.0-win-x64.zip)
 [![License](https://img.shields.io/badge/license-MIT-fbbf24?style=flat-square)](LICENSE)
 
-[**Download v1.1.0 (.zip)**](releases/MeNotch-v1.1.0-win-x64.zip) · [**Demo Video (16:9)**](docs/assets/menotch-v1.1.0-demo.mp4) · [**Vertical Reel (9:16)**](docs/assets/menotch-v1.1.0-demo-vertical.mp4) · [**What's New**](CHANGELOG.md) · [**Features**](FEATURES.md) · [**Install & Guide**](INSTALL.md) · [**Code Signing**](CODE-SIGNING.md) · [**MIT**](LICENSE)
+[**Download v1.1.0 (.zip)**](releases/MeNotch-v1.1.0-win-x64.zip) · [**Demo Video (16:9)**](docs/assets/menotch-v1.1.0-demo.mp4) · [**Vertical Reel (9:16)**](docs/assets/menotch-v1.1.0-demo-vertical.mp4) · [**What's New**](CHANGELOG.md) · [**Features**](FEATURES.md) · [**Install & Guide**](INSTALL.md) · [**Microsoft Store (MSIX)**](MICROSOFT-STORE.md) · [**Privacy**](PRIVACY.md) · [**Code Signing**](CODE-SIGNING.md) · [**MIT**](LICENSE)
 
 <br />
 

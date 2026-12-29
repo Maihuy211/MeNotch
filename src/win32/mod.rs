@@ -463,8 +463,42 @@ pub fn set_dwm_dark_titlebar(hwnd: HWND, dark: bool) {
     }
 }
 
+/// Returns true when MeNotch is running inside an MSIX / Microsoft Store package identity.
+pub fn is_packaged_msix() -> bool {
+    type GetPkgFullNameFn = unsafe extern "system" fn(*mut u32, *mut u16) -> i32;
+    unsafe {
+        let hmod = windows::Win32::System::LibraryLoader::GetModuleHandleW(w!("kernel32.dll"));
+        let Ok(hmod) = hmod else { return false };
+        let Some(proc) = windows::Win32::System::LibraryLoader::GetProcAddress(
+            hmod,
+            windows::core::s!("GetCurrentPackageFullName"),
+        ) else {
+            return false;
+        };
+        let f: GetPkgFullNameFn = std::mem::transmute(proc);
+        let mut len = 0u32;
+        // ERROR_INSUFFICIENT_BUFFER (122) means the process has a valid package identity.
+        f(&mut len, std::ptr::null_mut()) == 122
+    }
+}
+
+fn msix_startup_task_state() -> Option<windows::ApplicationModel::StartupTaskState> {
+    use windows::ApplicationModel::StartupTask;
+    let op = StartupTask::GetAsync(&windows::core::HSTRING::from("MeNotchStartupTask")).ok()?;
+    let task = op.get().ok()?;
+    task.State().ok()
+}
+
 /// Checks whether MeNotch is registered to launch automatically at Windows sign-in.
+/// Uses WinRT StartupTask when packaged as MSIX, and HKCU\...\Run when running portable.
 pub fn is_startup_enabled() -> bool {
+    if is_packaged_msix() {
+        use windows::ApplicationModel::StartupTaskState;
+        return matches!(
+            msix_startup_task_state(),
+            Some(StartupTaskState::Enabled | StartupTaskState::EnabledByPolicy)
+        );
+    }
     unsafe {
         let mut hkey = HKEY::default();
         let sub = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
@@ -478,8 +512,28 @@ pub fn is_startup_enabled() -> bool {
     }
 }
 
-/// Registers or removes MeNotch from HKCU\...\Run for instant Windows startup.
+/// Registers or removes MeNotch for automatic Windows sign-in startup.
+/// Uses WinRT StartupTask when packaged as MSIX, and HKCU\...\Run when running portable.
 pub fn set_startup_enabled(enable: bool) -> bool {
+    if is_packaged_msix() {
+        use windows::ApplicationModel::{StartupTask, StartupTaskState};
+        let Ok(op) = StartupTask::GetAsync(&windows::core::HSTRING::from("MeNotchStartupTask")) else {
+            return false;
+        };
+        let Ok(task) = op.get() else {
+            return false;
+        };
+        if enable {
+            return task
+                .RequestEnableAsync()
+                .ok()
+                .and_then(|r| r.get().ok())
+                .map(|st| matches!(st, StartupTaskState::Enabled | StartupTaskState::EnabledByPolicy))
+                .unwrap_or(false);
+        } else {
+            return task.Disable().is_ok();
+        }
+    }
     unsafe {
         let mut hkey = HKEY::default();
         let sub = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");

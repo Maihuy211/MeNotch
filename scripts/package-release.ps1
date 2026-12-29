@@ -48,6 +48,15 @@ Ma nguon & cap nhat: https://github.com/Maihuy211/MeNotch
 Set-Content -Path (Join-Path $stageDir "README-QUICKSTART.txt") -Value $quickStart -Encoding UTF8
 
 Compress-Archive -Path (Join-Path $stageDir "*") -DestinationPath $zipPath -CompressionLevel Optimal -Force
+$exeHash = (Get-FileHash -Path $exeSrc -Algorithm SHA256).Hash.ToLowerInvariant()
+$zipHash = (Get-FileHash -Path $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
+$sumsPath = Join-Path $outRoot "SHA256SUMS.txt"
+@"
+$zipHash  MeNotch-v$Version-win-x64.zip
+$exeHash  MeNotch.exe
+"@ | Set-Content -Path $sumsPath -Encoding UTF8
+
 $sizeKb = [math]::Round((Get-Item $zipPath).Length / 1KB, 1)
 Write-Output "PACKAGED_ZIP=$zipPath"
+Write-Output "SHA256_SUMS=$sumsPath"
 Write-Output "ZIP_SIZE_KB=$sizeKb"

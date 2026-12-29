@@ -32,7 +32,7 @@ jobs:
         shell: pwsh
         run: cargo build --release
 
-      - name: Package portable Windows x64 ZIP
+      - name: Package portable Windows x64 ZIP (unsigned artifact)
         shell: pwsh
         run: |
           $tag = if ("${{ github.event_name }}" -eq "workflow_dispatch") { "${{ inputs.tag }}" } else { "${{ github.ref_name }}" }
@@ -41,7 +41,35 @@ jobs:
           Write-Output "RELEASE_VER=$ver" >> $env:GITHUB_ENV
           powershell -ExecutionPolicy Bypass -File .\scripts\package-release.ps1 -Version $ver
 
-      - name: Publish GitHub Release with portable ZIP
+      - name: Upload unsigned executable for SignPath.io
+        id: upload-unsigned
+        if: ${{ vars.SIGNPATH_ENABLED == 'true' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: menotch-unsigned
+          path: target/release/MeNotch.exe
+
+      - name: Sign MeNotch.exe with SignPath.io (free OSS signing)
+        id: signpath
+        if: ${{ vars.SIGNPATH_ENABLED == 'true' }}
+        uses: SignPath/github-action-submit-signing-request@v1
+        with:
+          api-token: '${{ secrets.SIGNPATH_API_TOKEN }}'
+          organization-id: '${{ vars.SIGNPATH_ORG_ID }}'
+          project-slug: '${{ vars.SIGNPATH_PROJECT_SLUG }}'
+          signing-policy-slug: 'release-signing'
+          github-artifact-id: '${{ steps.upload-unsigned.outputs.artifact-id }}'
+          wait-for-completion: true
+          output-artifact-directory: 'signed-output'
+
+      - name: Re-package ZIP with signed MeNotch.exe
+        if: ${{ vars.SIGNPATH_ENABLED == 'true' }}
+        shell: pwsh
+        run: |
+          Copy-Item -Path "signed-output\MeNotch.exe" -Destination "target\release\MeNotch.exe" -Force
+          powershell -ExecutionPolicy Bypass -File .\scripts\package-release.ps1 -Version $env:RELEASE_VER
+
+      - name: Publish GitHub Release with portable ZIP & SHA256
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ env.RELEASE_TAG }}
@@ -49,3 +77,4 @@ jobs:
           generate_release_notes: true
           files: |
             release-artifacts/MeNotch-v${{ env.RELEASE_VER }}-win-x64.zip
+            release-artifacts/SHA256SUMS.txt

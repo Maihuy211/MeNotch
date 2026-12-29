@@ -52,7 +52,13 @@ Xem chi tiết toàn bộ thay đổi tại **[CHANGELOG.md](CHANGELOG.md)**.
 3. Chạy **`MeNotch.exe`** — nhấn **`Ctrl + Alt + N`** hoặc rê chuột lên cạnh trên màn hình để mở.
 4. *(Tùy chọn)* Vào **`Cài đặt → Bảo mật & Hiệu năng`** để bật **Khởi động cùng Windows**.
 
-> **Windows 11 báo *"Smart App Control blocked an app"*?** Chuột phải vào file `.zip`/`.exe` → **Properties** → tích **Unblock** → **OK** (hoặc tự build cục bộ). Đã tích hợp sẵn cấu hình ký số miễn phí qua **SignPath.io** — xem [CODE-SIGNING.md](CODE-SIGNING.md).
+> **Windows 11 báo *"Smart App Control blocked an app"*?** Chuột phải vào file `.zip`/`.exe` → **Properties** → tích **Unblock** → **OK** (hoặc tự build cục bộ). Xem chính sách ký mã tại [CODE-SIGNING.md](CODE-SIGNING.md).
+
+---
+
+## Code Signing Policy
+
+Free code signing provided by [SignPath.io](https://about.signpath.io/), certificate by [SignPath Foundation](https://signpath.org/). *(Xem chi tiết & danh sách người duyệt tại [CODE-SIGNING.md](CODE-SIGNING.md).)*
 
 ---
 

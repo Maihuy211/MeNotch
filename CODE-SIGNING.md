@@ -1,43 +1,51 @@
-# Ký số Windows (Code Signing) với SignPath.io
+# Windows Code Signing Policy — SignPath Foundation
 
-Vì sao **Windows 11 Smart App Control** chặn `MeNotch.exe` tải từ GitHub?
-- Mọi file `.exe` chưa có chữ ký số thương mại (Code Signing Certificate) đều bị Windows 11 báo *"could not verify its publisher"*.
-- **MeNotch** phát hành theo giấy phép mã nguồn mở **MIT**, đủ điều kiện đăng ký **SignPath Foundation (miễn phí)** để tự động ký số `MeNotch.exe` ngay trong GitHub Actions.
+## Why Code Signing Matters
+
+Windows 11 **Smart App Control** blocks unsigned executables downloaded from the internet with *"could not verify its publisher"*.
+
+Because **MeNotch** is free, open-source software licensed under the **MIT License**, it is configured to use free code signing provided by **[SignPath.io](https://about.signpath.io/)**, with certificates issued by the **[SignPath Foundation](https://signpath.org/)**, directly inside GitHub Actions.
 
 ---
 
-## Quy trình kích hoạt SignPath.io (chỉ làm 1 lần)
+## Code Signing Policy
 
-1. **Đăng ký dự án mã nguồn mở (miễn phí):**
-   - Truy cập **https://signpath.org/about/** → bấm **Apply for free code signing**.
-   - Cung cấp link repo công khai: `https://github.com/Maihuy211/MeNotch` (giấy phép `MIT`).
-2. **Tạo Project & Signing Policy trên SignPath:**
-   - Tạo Project slug (ví dụ `menotch`).
-   - Liên kết GitHub Actions repository `Maihuy211/MeNotch`.
-   - Tạo Signing Policy có slug **`release-signing`** (khớp với `.github/workflows/release.yml`).
-3. **Khai báo biến & bí mật trong GitHub Repo:**
-   Vào **Settings → Secrets and variables → Actions**:
-   - **Secrets:**
-     - `SIGNPATH_API_TOKEN` — API token từ SignPath.
+- **Source transparency:** Every signed release binary is built exclusively from public, reproducible source code in `https://github.com/Maihuy211/MeNotch` via GitHub Actions (`.github/workflows/release.yml`).
+- **Safety commitment:** MeNotch does **not** include malware, hidden telemetry, adware, or undisclosed third-party binaries.
+- **License:** MIT License (`LICENSE`).
+- **Team roles:**
+  - **Repository owner / Committers & Reviewers:** `Maihuy211`
+  - **Approvers:** `Maihuy211`
+- **Privacy:** This project does not collect or transmit user data. API keys and 2FA secrets entered by the user are encrypted locally with Windows DPAPI (`%APPDATA%\MeNotch-rs\secrets.dat`).
+
+---
+
+## Maintainer Setup (One-Time Configuration)
+
+1. **Apply for free OSS code signing:**
+   - Visit **https://signpath.org/about/** and submit `https://github.com/Maihuy211/MeNotch` (MIT license).
+2. **Create a Project & Signing Policy on SignPath:**
+   - Choose a project slug (for example `menotch`).
+   - Connect the GitHub Actions repository `Maihuy211/MeNotch`.
+   - Create a signing policy with the exact slug **`release-signing`** (matching `.github/workflows/release.yml`).
+3. **Configure GitHub Actions Secrets & Variables:**
+   Navigate to **Settings → Secrets and variables → Actions**:
+   - **Secret:**
+     - `SIGNPATH_API_TOKEN` — API token generated in SignPath.
    - **Variables:**
-     - `SIGNPATH_ORG_ID` — Organization ID trên SignPath.
-     - `SIGNPATH_PROJECT_SLUG` — Project slug (ví dụ `menotch`).
-     - `SIGNPATH_ENABLED` — đặt thành **`true`** để bật ký số tự động.
-4. **Phát hành bản đã ký:**
-   - Đẩy tag mới (ví dụ `git tag v1.1.0 && git push origin v1.1.0 --force`) hoặc chạy thủ công workflow **`Build & Release MeNotch Windows Portable ZIP`** trong tab **Actions**.
-   - Workflow sẽ tự build → gửi `MeNotch.exe` sang SignPath ký → đóng gói lại `.zip` + tạo **`SHA256SUMS.txt`** → đính kèm lên GitHub Releases.
+     - `SIGNPATH_ORG_ID` — Organization ID from SignPath.
+     - `SIGNPATH_PROJECT_SLUG` — Project slug (e.g. `menotch`).
+     - `SIGNPATH_ENABLED` — set to **`true`** to enable automated signing.
+4. **Publish a signed release:**
+   - Push a release tag (e.g. `git tag v1.1.0 && git push origin v1.1.0 --force`) or manually run the **`Build & Release MeNotch Windows Portable ZIP`** workflow in the **Actions** tab.
+   - The workflow builds `target/release/MeNotch.exe`, submits it to SignPath.io for signing, re-packages the signed binary into the portable `.zip`, generates **`SHA256SUMS.txt`**, and attaches both assets to the GitHub Release.
 
 ---
 
-## Chính sách ký mã (Code Signing Policy)
-- Dự án **MeNotch** cam kết chỉ ký các bản build công khai, tái lập được trực tiếp từ mã nguồn trên nhánh chính của `https://github.com/Maihuy211/MeNotch` thông qua GitHub Actions.
-- **Không** đưa mã độc, telemetry ẩn hay thư viện đóng không rõ nguồn gốc vào bản phát hành.
-- **Người duyệt (Reviewers / Approvers):** chủ sở hữu repository `Maihuy211`.
+## Temporary Workaround Before Signing Is Enabled
 
----
+If Windows 11 **Smart App Control** blocks an unsigned release archive:
 
-## Cách mở tạm thời khi chưa ký số xong
-Nếu Windows 11 **Smart App Control** vẫn chặn bản chưa ký:
-1. Chuột phải vào **`MeNotch-v1.1.0-win-x64.zip`** (hoặc `MeNotch.exe`) → **Properties** → tích **Unblock** → **OK**.
-2. Hoặc tự build cục bộ bằng `cargo build --release` (không gắn nhãn tải từ Internet).
-3. Có thể đối chiếu mã băm toàn vẹn qua file **`SHA256SUMS.txt`** đi kèm trong Release.
+1. Right-click **`MeNotch-v1.1.0-win-x64.zip`** (or `MeNotch.exe`) → **Properties** → check **Unblock** → **OK**.
+2. Alternatively, build locally from source with `cargo build --release` (locally compiled binaries do not carry the internet download marker).
+3. Verify file integrity using the **`SHA256SUMS.txt`** checksum file attached to each release.

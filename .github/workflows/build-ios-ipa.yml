@@ -1,0 +1,115 @@
+name: Build iOS Unsigned IPA (Sideloadly / AltStore)
+
+on:
+  push:
+    branches:
+      - 'feat/mobile-ios'
+    paths:
+      - 'mobile/**'
+      - '.github/workflows/build-ios-ipa.yml'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'App version label for the output .ipa filename'
+        required: true
+        default: '1.2.0'
+
+jobs:
+  build-ios-ipa:
+    name: Build Unsigned iOS IPA on macOS
+    runs-on: macos-15
+    timeout-minutes: 45
+    env:
+      APP_VERSION: ${{ inputs.version || '1.2.0' }}
+    defaults:
+      run:
+        working-directory: mobile
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: mobile/package-lock.json
+
+      - name: Install JavaScript dependencies
+        run: npm ci
+
+      - name: Typecheck & run mobile crypto/deep-link tests
+        run: |
+          npx tsc --noEmit
+          node --test tests/crypto.test.mjs
+
+      - name: Prebuild native iOS Xcode project
+        run: npx expo prebuild --platform ios --clean --no-install
+
+      - name: Configure .xcode.env.local with CI Node binary
+        working-directory: mobile/ios
+        run: |
+          echo "export NODE_BINARY=$(command -v node)" > .xcode.env.local
+          cat .xcode.env.local
+
+      - name: Install CocoaPods dependencies
+        working-directory: mobile/ios
+        env:
+          LANG: en_US.UTF-8
+        run: pod install
+
+      - name: Compile Release iphoneos .app without Apple Developer signing
+        working-directory: mobile/ios
+        env:
+          FORCE_BUNDLING: '1'
+        run: |
+          set -eo pipefail
+          WORKSPACE=$(ls -d *.xcworkspace | head -n 1)
+          SCHEME="${WORKSPACE%.xcworkspace}"
+          echo "Building workspace=$WORKSPACE scheme=$SCHEME"
+          if ! xcodebuild \
+            -workspace "$WORKSPACE" \
+            -scheme "$SCHEME" \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            DEVELOPMENT_TEAM="" \
+            PROVISIONING_PROFILE_SPECIFIER="" \
+            build > xcodebuild.log 2>&1; then
+            echo "=== XCODEBUILD FAILED — KEY ERRORS ==="
+            grep -E "error:|fatal error:|FAILED" xcodebuild.log | tail -n 80 || true
+            echo "=== LAST 80 LINES ==="
+            tail -n 80 xcodebuild.log
+            exit 1
+          fi
+          tail -n 40 xcodebuild.log
+
+      - name: Package unsigned .ipa for Sideloadly / AltStore
+        working-directory: mobile/ios
+        run: |
+          set -euo pipefail
+          APP_PATH=$(ls -d build/Build/Products/Release-iphoneos/*.app | head -n 1)
+          echo "Found built app: $APP_PATH"
+          if [ ! -f "$APP_PATH/main.jsbundle" ]; then
+            echo "ERROR: main.jsbundle missing inside $APP_PATH"
+            ls -la "$APP_PATH"
+            exit 1
+          fi
+          rm -rf ipa_stage
+          mkdir -p ipa_stage/Payload
+          cp -R "$APP_PATH" ipa_stage/Payload/
+          IPA_NAME="MeNotch-Remote-v${APP_VERSION}-unsigned.ipa"
+          (cd ipa_stage && zip -qry "../$IPA_NAME" Payload)
+          ls -lh "$IPA_NAME"
+          shasum -a 256 "$IPA_NAME"
+
+      - name: Upload unsigned iOS IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: MeNotch-Remote-iOS-v${{ inputs.version || '1.2.0' }}-unsigned-ipa
+          path: mobile/ios/MeNotch-Remote-v*.ipa
+          retention-days: 30

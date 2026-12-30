@@ -1,7 +1,19 @@
-# Rust build artifacts
+# Rust, Edge Worker & Mobile build artifacts
 /target/
 release-artifacts/
 publish/
+menotch-edge/dist/
+menotch-edge/node_modules/
+menotch-edge/.wrangler/
+mobile/node_modules/
+mobile/.expo/
+mobile/ios/
+mobile/android/.gradle/
+mobile/android/build/
+mobile/android/app/build/
+mobile/android/app/.cxx/
+*.ipa
+*.apk
 
 # Local runtime & secrets (never commit!)
 *.dat

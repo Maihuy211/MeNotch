@@ -116,6 +116,8 @@ export interface ScreenPeekFrame {
   dataUri: string;
   width: number;
   height: number;
+  cursorX?: number;
+  cursorY?: number;
   timeLabel: string;
 }
 

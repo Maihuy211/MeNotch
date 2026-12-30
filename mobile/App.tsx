@@ -21,6 +21,7 @@ import {
   Sparkles,
   Sun,
 } from "lucide-react-native";
+import { LiveScreenModal } from "./src/components/LiveScreenModal";
 import { MeMascotIcon } from "./src/components/MeMascot";
 import { PairingPinModal, PowerPinModal } from "./src/components/PinModals";
 import { QrScannerModal } from "./src/components/QrScannerModal";
@@ -54,6 +55,8 @@ function MainApp() {
     action: string;
     extra: Record<string, unknown>;
   }>({ open: false, action: "", extra: {} });
+  const [liveScreenOpen, setLiveScreenOpen] = useState(false);
+  const [scrollEnabled, setScrollEnabled] = useState(true);
 
   const pal = themeMode === "dark" ? DARK_PALETTE : LIGHT_PALETTE;
   const client = useRemoteClient();
@@ -174,6 +177,7 @@ function MainApp() {
       >
         <ScrollView
           style={styles.flex1}
+          scrollEnabled={scrollEnabled}
           contentContainerStyle={[
             styles.scrollBody,
             { paddingBottom: 102 + Math.max(insets.bottom, 10) },
@@ -213,6 +217,7 @@ function MainApp() {
               setClipboardText={client.setClipboardText}
               refreshApps={client.refreshApps}
               requestScreenPeek={client.requestScreenPeek}
+              onOpenFullscreen={() => setLiveScreenOpen(true)}
               syncClipboard={client.syncClipboard}
               sendTool={client.sendTool}
             />
@@ -221,9 +226,15 @@ function MainApp() {
           {activeTab === "present" ? (
             <PresentScreen
               pal={pal}
+              isConnected={client.status === "connected"}
+              isLanMode={client.isLanMode}
+              screenPeek={client.screenPeek}
+              requestScreenPeek={client.requestScreenPeek}
+              onOpenFullscreen={() => setLiveScreenOpen(true)}
               sendInput={client.sendInput}
               sendTool={client.sendTool}
               showToast={client.showToast}
+              onPadTouchActive={(active) => setScrollEnabled(!active)}
             />
           ) : null}
 
@@ -345,6 +356,17 @@ function MainApp() {
           );
           setPowerModal({ open: false, action: "", extra: {} });
         }}
+      />
+
+      <LiveScreenModal
+        visible={liveScreenOpen}
+        pal={pal}
+        isConnected={client.status === "connected"}
+        isLanMode={client.isLanMode}
+        screenPeek={client.screenPeek}
+        requestScreenPeek={client.requestScreenPeek}
+        sendInput={client.sendInput}
+        onClose={() => setLiveScreenOpen(false)}
       />
     </View>
   );

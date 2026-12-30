@@ -1,11 +1,12 @@
 import React, { useMemo, useState } from "react";
-import { Image, Modal, Pressable, StyleSheet, Text, TextInput, View } from "react-native";
+import { Image, Pressable, StyleSheet, Text, TextInput, View } from "react-native";
 import {
   AppWindow,
   ArrowUpRight,
   Bot,
   Clipboard as ClipboardIcon,
   Eye,
+  Maximize2,
   Minus,
   Monitor,
   Play,
@@ -27,7 +28,8 @@ interface Props {
   clipboardText: string;
   setClipboardText: (v: string) => void;
   refreshApps: () => void;
-  requestScreenPeek: () => void;
+  requestScreenPeek: (opts?: { width?: number; quality?: number; quiet?: boolean }) => void;
+  onOpenFullscreen: () => void;
   syncClipboard: (action: "pull" | "push", text?: string) => void;
   sendTool: (tool: string, args: Record<string, unknown>) => void;
 }
@@ -43,12 +45,12 @@ export function AppsScreen({
   setClipboardText,
   refreshApps,
   requestScreenPeek,
+  onOpenFullscreen,
   syncClipboard,
   sendTool,
 }: Props) {
   const [query, setQuery] = useState("");
   const [confirmPid, setConfirmPid] = useState<number | null>(null);
-  const [lightboxOpen, setLightboxOpen] = useState(false);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -72,36 +74,41 @@ export function AppsScreen({
 
   return (
     <View>
-      {/* Card 1: Live Screen Peek */}
+      {/* Card 1: Live Screen Peek (Clean non-overlapping header + HD Fullscreen Zoom!) */}
       <GlassCard pal={pal}>
         <SectionHeader
           pal={pal}
           icon={<Eye size={16} color={pal.muted} strokeWidth={1.85} />}
-          title="Xem màn hình Laptop"
+          title="Màn hình Laptop"
           right={
             <View style={styles.rowCenter}>
-              <Text style={[styles.metaTxt, { color: pal.muted }]}>
-                {screenPeek ? `${screenPeek.width}×${screenPeek.height} · ${screenPeek.timeLabel}` : "E2EE"}
-              </Text>
               <PillButton
                 pal={pal}
                 small
                 primary
                 disabled={peekLoading}
-                label={peekLoading ? "Đang chụp..." : screenPeek ? "Làm mới" : "Xem ngay"}
-                onPress={requestScreenPeek}
+                label={peekLoading ? "Đang chụp..." : screenPeek ? "Chụp HD" : "Xem ngay"}
+                onPress={() => requestScreenPeek({ width: 1440, quality: 0.88, quiet: false })}
               />
+              <Pressable
+                onPress={onOpenFullscreen}
+                hitSlop={6}
+                accessibilityLabel="Phóng to toàn màn hình HD"
+                style={[styles.expandBtn, { backgroundColor: pal.skySoft, borderColor: pal.skyBdr }]}
+              >
+                <Maximize2 size={14} color={pal.sky} strokeWidth={2.2} />
+              </Pressable>
             </View>
           }
         />
 
         <Pressable
           onPress={() => {
-            if (screenPeek) setLightboxOpen(true);
-            else requestScreenPeek();
+            if (screenPeek) onOpenFullscreen();
+            else requestScreenPeek({ width: 1440, quality: 0.88, quiet: false });
           }}
           accessibilityRole="button"
-          accessibilityLabel="Xem ảnh màn hình Laptop trực tiếp"
+          accessibilityLabel="Xem ảnh màn hình Laptop trực tiếp độ nét cao"
           style={[
             styles.peekBox,
             {
@@ -111,16 +118,28 @@ export function AppsScreen({
           ]}
         >
           {screenPeek ? (
-            <Image
-              source={{ uri: screenPeek.dataUri }}
-              style={styles.peekImg}
-              resizeMode="contain"
-            />
+            <>
+              <Image
+                source={{ uri: screenPeek.dataUri }}
+                style={styles.peekImg}
+                resizeMode="contain"
+                fadeDuration={0}
+              />
+              <View pointerEvents="none" style={styles.peekBadgeTop}>
+                <Text style={styles.peekBadgeTxt}>
+                  {screenPeek.width}×{screenPeek.height} · {screenPeek.timeLabel}
+                </Text>
+              </View>
+              <View pointerEvents="none" style={styles.peekBadgeBot}>
+                <Maximize2 size={11} color="#38bdf8" strokeWidth={2.2} />
+                <Text style={styles.peekBadgeTxt}>Chạm để phóng to HD & điều khiển</Text>
+              </View>
+            </>
           ) : (
             <View style={styles.peekPlaceholder}>
               <Monitor size={28} color={pal.sky} strokeWidth={1.85} />
               <Text style={[styles.placeholderTxt, { color: pal.muted }]}>
-                Bấm Xem ngay để xem màn hình Laptop trực tiếp qua mã hóa AES-256-GCM.
+                Bấm Xem ngay để xem màn hình Laptop sắc nét HD & phóng to điều khiển trực tiếp.
               </Text>
             </View>
           )}
@@ -358,35 +377,20 @@ export function AppsScreen({
           </View>
         )}
       </GlassCard>
-
-      {/* Fullscreen Zoom Modal for Screen Peek */}
-      <Modal
-        visible={lightboxOpen && Boolean(screenPeek)}
-        transparent
-        animationType="fade"
-        onRequestClose={() => setLightboxOpen(false)}
-      >
-        <View style={styles.lightbox}>
-          {screenPeek ? (
-            <Image
-              source={{ uri: screenPeek.dataUri }}
-              style={styles.lightboxImg}
-              resizeMode="contain"
-            />
-          ) : null}
-          <View style={styles.lightboxActs}>
-            <PillButton pal={pal} primary label="Chụp lại" onPress={requestScreenPeek} />
-            <PillButton pal={pal} label="Đóng" onPress={() => setLightboxOpen(false)} />
-          </View>
-        </View>
-      </Modal>
     </View>
   );
 }
 
 const styles = StyleSheet.create({
   rowCenter: { flexDirection: "row", alignItems: "center", gap: 6 },
-  metaTxt: { fontSize: 11, fontWeight: "600" },
+  expandBtn: {
+    width: 34,
+    height: 32,
+    borderRadius: 9,
+    borderWidth: 1,
+    alignItems: "center",
+    justifyContent: "center",
+  },
   peekBox: {
     width: "100%",
     aspectRatio: 16 / 9,
@@ -397,6 +401,32 @@ const styles = StyleSheet.create({
     alignItems: "center",
   },
   peekImg: { width: "100%", height: "100%" },
+  peekBadgeTop: {
+    position: "absolute",
+    top: 7,
+    left: 7,
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 999,
+    backgroundColor: "rgba(5, 8, 16, 0.74)",
+    borderWidth: 1,
+    borderColor: "rgba(255,255,255,0.14)",
+  },
+  peekBadgeBot: {
+    position: "absolute",
+    bottom: 7,
+    right: 7,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 4,
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 999,
+    backgroundColor: "rgba(5, 8, 16, 0.76)",
+    borderWidth: 1,
+    borderColor: "rgba(56, 189, 248, 0.35)",
+  },
+  peekBadgeTxt: { color: "#f8fafc", fontSize: 10, fontWeight: "700" },
   peekPlaceholder: { alignItems: "center", paddingHorizontal: 18, gap: 8 },
   placeholderTxt: { fontSize: 12.5, textAlign: "center", lineHeight: 18 },
   input: {

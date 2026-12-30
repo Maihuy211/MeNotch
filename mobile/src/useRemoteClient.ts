@@ -194,8 +194,10 @@ export function useRemoteClient() {
         const hhmm = now.toTimeString().slice(0, 8);
         setScreenPeek({
           dataUri: `data:image/jpeg;base64,${String(msg.image_base64)}`,
-          width: Number(msg.width || 920),
-          height: Number(msg.height || 518),
+          width: Number(msg.width || 1280),
+          height: Number(msg.height || 720),
+          cursorX: typeof msg.cursor_x === "number" ? msg.cursor_x : undefined,
+          cursorY: typeof msg.cursor_y === "number" ? msg.cursor_y : undefined,
           timeLabel: hhmm,
         });
         return;
@@ -572,16 +574,31 @@ export function useRemoteClient() {
     sendRawPacket({ type: "request_apps" });
   }, [sendRawPacket]);
 
-  const requestScreenPeek = useCallback(() => {
-    void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
-    setPeekLoading(true);
-    const ok = sendRawPacket({ type: "request_screen_peek" });
-    if (!ok) {
-      setPeekLoading(false);
-    } else {
-      setTimeout(() => setPeekLoading(false), 8000);
-    }
-  }, [sendRawPacket]);
+  const requestScreenPeek = useCallback(
+    (opts?: { width?: number; quality?: number; quiet?: boolean }) => {
+      const quiet = Boolean(opts?.quiet);
+      if (!quiet) {
+        void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
+        setPeekLoading(true);
+      }
+      const ok = sendRawPacket(
+        {
+          type: "request_screen_peek",
+          width: opts?.width ?? 1280,
+          quality: opts?.quality ?? 0.85,
+        },
+        quiet
+      );
+      if (!quiet) {
+        if (!ok) {
+          setPeekLoading(false);
+        } else {
+          setTimeout(() => setPeekLoading(false), 6000);
+        }
+      }
+    },
+    [sendRawPacket]
+  );
 
   const syncClipboard = useCallback(
     (action: "pull" | "push", text = "") => {
@@ -611,6 +628,7 @@ export function useRemoteClient() {
 
   return {
     cfg,
+    isLanMode: cfg.mode === "lan",
     status,
     statusText,
     discoveredLaptops,

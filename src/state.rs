@@ -590,13 +590,8 @@ impl AppState {
                 };
             }
         }
-        if !self.expanded && self.audio.mic_in_use_app.is_some() {
-            return [
-                Rgba::from_hex("#fbbf24").unwrap(),
-                Rgba::from_hex("#f59e0b").unwrap(),
-                Rgba::from_hex("#fbbf24").unwrap(),
-            ];
-        }
+        // Keep the user's chosen theme color synchronized between collapsed & expanded states.
+        // (Mic-in-use no longer hijacks the entire collapsed pill / Mẻ mascot to amber.)
         if self.config.dynamic_album_aura && self.media.has_session && (self.expanded && self.active_tab == "music" || (!self.expanded && self.media.is_playing)) {
             if let Some(accent) = self.media.accent_color {
                 return [accent, Rgba::from_hex("#2d5bff").unwrap(), accent];

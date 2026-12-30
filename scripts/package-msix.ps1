@@ -46,7 +46,7 @@ $xml = Get-Content -Path $manifestTpl -Raw -Encoding UTF8
 $xml = $xml.Replace("__IDENTITY_NAME__", $IdentityName)
 $xml = $xml.Replace("__PUBLISHER_CN__", $PublisherCN)
 $xml = $xml.Replace("__PUBLISHER_DISPLAY_NAME__", $PublisherDisplayName)
-$xml = [regex]::Replace($xml, 'Version="[^"]+"', "Version=`"$Version`"", 1)
+$xml = [regex]::Replace($xml, '(<Identity\b[^>]*?\b)Version="[^"]+"', "`$1Version=`"$Version`"")
 [System.IO.File]::WriteAllText((Join-Path $stageDir "AppxManifest.xml"), $xml, (New-Object System.Text.UTF8Encoding $false))
 
 if (Test-Path $msixPath) { Remove-Item -Force $msixPath }
